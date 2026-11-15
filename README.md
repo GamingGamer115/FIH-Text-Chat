@@ -25,7 +25,7 @@
 - Persistent mutes: muted players remain muted after restarting the game.
 - In-game configuration: view, change, and reset settings with /config; changes are validated before they are applied.
 - Text selection: drag across chat text and press Ctrl+C to copy it.
-- Stream chat linking: messages from your Twitch or YouTube live chat appear in your in-game chat (only on your screen), with a platform icon and a per-second cap so a busy stream can't flood the chat.
+- Stream chat linking: messages from your Twitch or YouTube live chat appear in your in-game chat (only on your screen), with a platform icon or badge, a per-second cap so a busy stream can't flood the chat, and Twitch emotes rendered as images (still and animated) where their name appears in the message.
 
 Multiplayer Note: Players need Text Chat installed to see messages sent through this mod. Players without it can still appear in join/leave notifications.
 
@@ -58,5 +58,6 @@ Stream chat linking is managed with '/streamlink' (view with '/streamlink', rese
 | `Enabled` | `true` | Turn stream chat linking on or off. Connects only while in a lobby. |
 | `Url` | *(none)* | Your Twitch channel link and/or YouTube live link (separated by a space). |
 | `YouTubeApiKey` | *(none)* | Free YouTube Data API key, needed for YouTube links. |
-| `ShowIcons` | `true` | Show a Twitch / YouTube icon before the viewer's name. |
+| `ShowIcons` | `true` | Show a Twitch / YouTube icon before the viewer's name. When off, a colored `[Twitch]` / `[YouTube]` text badge is shown instead. |
+| `ShowEmotes` | `true` | Render Twitch emotes as images (still and animated) where their name appears in a message; falls back to the text name if an emote can't load. |
 | `MaxPerSecond` | `3` | Most stream messages shown per second (1–10); extras are hidden. |
