@@ -1,0 +1,56 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net6.0</TargetFramework>
+    <AssemblyName>TextChat</AssemblyName>
+    <RootNamespace>TextChat</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- The game and the TTS path are Windows-only; the SAPI/COM calls in TtsSynth.cs are
+         guarded at runtime (SapiEngine throws PlatformNotSupportedException elsewhere). -->
+    <NoWarn>$(NoWarn);CA1416</NoWarn>
+
+    <!-- EDIT THIS: folder that contains Flipping_is_Hard.exe -->
+    <GameDir>C:\Path\To\Flipping is Hard</GameDir>
+  </PropertyGroup>
+
+  <!-- Explicit, minimal reference set. Do NOT add DLLs from BepInEx\core or
+       interop (Newtonsoft.Json, System.* shims, etc.): they re-introduce
+       non-canonical NullableAttribute defs and break Roslyn lambdas with CS0656.
+       CompilerServices.cs defines NullableAttribute for this assembly. -->
+  <ItemGroup>
+    <Reference Include="$(GameDir)\BepInEx\core\BepInEx.Core.dll" Private="false" />
+    <Reference Include="$(GameDir)\BepInEx\core\BepInEx.Unity.Common.dll" Private="false" />
+    <Reference Include="$(GameDir)\BepInEx\core\BepInEx.Unity.IL2CPP.dll" Private="false" />
+    <Reference Include="$(GameDir)\BepInEx\core\0Harmony.dll" Private="false" />
+    <Reference Include="$(GameDir)\BepInEx\core\Il2CppInterop.Runtime.dll" Private="false" />
+    <Reference Include="$(GameDir)\BepInEx\interop\Assembly-CSharp.dll" Private="false" />
+    <Reference Include="$(GameDir)\BepInEx\interop\UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="$(GameDir)\BepInEx\interop\UnityEngine.UI.dll" Private="false" />
+    <Reference Include="$(GameDir)\BepInEx\interop\UnityEngine.UIModule.dll" Private="false" />
+    <Reference Include="$(GameDir)\BepInEx\interop\UnityEngine.AudioModule.dll" Private="false" />
+    <Reference Include="$(GameDir)\BepInEx\interop\UnityEngine.InputLegacyModule.dll" Private="false" />
+    <Reference Include="$(GameDir)\BepInEx\interop\UnityEngine.IMGUIModule.dll" Private="false" />
+    <!-- Unity module (same family as Audio/IMGUIModule above, NOT a BCL shim):
+         provides ImageConversion.LoadImage for decoding downloaded emote PNGs. -->
+    <Reference Include="$(GameDir)\BepInEx\interop\UnityEngine.ImageConversionModule.dll" Private="false" />
+    <Reference Include="$(GameDir)\BepInEx\interop\Unity.TextMeshPro.dll" Private="false" />
+    <Reference Include="$(GameDir)\BepInEx\interop\Unity.InputSystem.dll" Private="false" />
+    <Reference Include="$(GameDir)\BepInEx\interop\UnityEngine.TextCoreTextEngineModule.dll" Private="false" />
+    <Reference Include="$(GameDir)\BepInEx\interop\UnityEngine.TextCoreFontEngineModule.dll" Private="false" />
+    <Reference Include="$(GameDir)\BepInEx\interop\com.rlabrecque.steamworks.net.dll" Private="false" />
+    <Reference Include="$(GameDir)\BepInEx\interop\Il2Cppmscorlib.dll" Private="false" />
+  </ItemGroup>
+
+  <!-- Copy the built plugin into the game after each build. The mod lives in its own
+       subfolder (BepInEx scans plugins recursively); the emote disk cache sits next to the
+       DLL in plugins\TextChat\emotes (EmoteLoader). -->
+  <Target Name="CopyToPlugins" AfterTargets="Build" Condition="Exists('$(GameDir)\BepInEx\plugins')">
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(GameDir)\BepInEx\plugins\TextChat" />
+    <!-- Self-heal: remove the old top-level copy so the plugin never loads twice. -->
+    <Delete Files="$(GameDir)\BepInEx\plugins\TextChat.dll" />
+  </Target>
+
+</Project>
