@@ -2,13 +2,21 @@
 
 ## v1.5.1
 
+### Changed
+- TTS volume range is now 0–100 (matches the actual SAPI scale; 100–125 had no effect).
+- TTS HearYourself is now `true` by default (you hear your own TTS speech on your speakers).
+- TTS Voice: an empty value now means "no voice selected" and `/tts` refuses to speak until you pick one. Type `default` to clear the voice.
+
 ### Fixed
-- Emote cache self-heals if it's over the cap or tampered with.
-- Twitch IRC pending buffer capped at 1 MB.
-- Stream-linker no longer leaks HttpClient instances.
-- IME cursor now follows the grown input bar.
-- "N stream messages hidden" notice shows the correct platform (was always Twitch).
-- Better error messages for `go.twitch.tv` vanity and `player.twitch.tv` embed links.
+- TTS: no more dips between sentence parts (fade now only at utterance start/end, not per-part boundary).
+- TTS: the "nobody heard that" watchdog now shows diagnostic counters and the last recorded failure reason in chat.
+- TTS: all diagnostic frame counters are now thread-safe.
+- Stream-linker: `CancellationTokenSource` disposed on stop (leak fix).
+- YouTube: HTTP responses disposed after reading (leak fix).
+- Selection: last character of a split chat line is now selectable.
+- Chat scroll: new messages during typing now track the scroll target correctly.
+- `/reset` with empty default: shows "(empty)."
+- `/set` with empty value: shows "was cleared".
 
 ## v1.5.0
 
