@@ -17,6 +17,7 @@
 - Chat scroll: new messages during typing now track the scroll target correctly.
 - `/reset` with empty default: shows "(empty)."
 - `/set` with empty value: shows "was cleared".
+- Profanity filter: removed fuzzy one-edit-away matching to reduce false positives.
 
 ## v1.5.0
 
