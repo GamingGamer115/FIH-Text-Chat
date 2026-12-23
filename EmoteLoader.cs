@@ -37,6 +37,7 @@ namespace TextChat
         private static readonly ConcurrentDictionary<string, byte> known = new ConcurrentDictionary<string, byte>(); // in flight, done or failed
         private static int workerRunning;
         private static HttpClient client;
+        private static readonly CancellationTokenSource stop = new CancellationTokenSource();
 
         // id -> candidate URLs, first one that answers wins. Template from the Twitch dev docs:
         //   static-cdn.jtvnw.net/emoticons/v2/{id}/{format}/{theme_mode}/{scale}
@@ -64,10 +65,16 @@ namespace TextChat
             return false;
         }
 
+        internal static void Stop()
+        {
+            stop.Cancel();
+            client?.Dispose();
+        }
+
         /// <summary>Ask for these emote ids. Deduplicated; a no-op for ids already loaded or already failed.</summary>
         public static void Request(IReadOnlyList<string> ids)
         {
-            if (ids == null || ids.Count == 0) return;
+            if (stop.IsCancellationRequested || ids == null || ids.Count == 0) return;
             for (int i = 0; i < ids.Count; i++)
             {
                 string id = ids[i];
@@ -99,10 +106,10 @@ namespace TextChat
         {
             try
             {
-                while (true)
+                while (!stop.IsCancellationRequested)
                 {
                     string id;
-                    if (!pending.TryDequeue(out id)) { Thread.Sleep(50); continue; }
+                    if (!pending.TryDequeue(out id)) { stop.Token.WaitHandle.WaitOne(50); continue; }
                     try { TryFetch(id); }
                     catch (Exception ex) { Warn("emote " + id + " worker error: " + ex.GetType().Name + ": " + ex.Message); }
                 }
@@ -119,6 +126,7 @@ namespace TextChat
             byte[] bytes = FromDisk(id);
             bool fromDisk = bytes != null;
             if (bytes == null) bytes = Download(id);
+            if (stop.IsCancellationRequested) return;
             if (bytes == null)
             {
                 Warn("emote " + id + " could not be loaded (skipped for this run)");
@@ -250,18 +258,20 @@ namespace TextChat
             {
                 try
                 {
-                    using (var resp = Http().GetAsync(url, HttpCompletionOption.ResponseHeadersRead).GetAwaiter().GetResult())
+                    using (var resp = Http().GetAsync(url, HttpCompletionOption.ResponseHeadersRead, stop.Token).GetAwaiter().GetResult())
                     {
                         if (!resp.IsSuccessStatusCode)
                         {
                             Warn("emote " + id + " fetch " + url + " -> HTTP " + (int)resp.StatusCode);
                             continue;
                         }
-                        byte[] b = resp.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+                        byte[] b = resp.Content.ReadAsByteArrayAsync(stop.Token).GetAwaiter().GetResult();
                         if (b != null && b.Length > 0 && b.Length <= MaxEmoteBytes && IsImageBytes(b)) return b;
                         Warn("emote " + id + " fetch " + url + " returned " + (b == null ? "null" : b.Length.ToString()) + " bytes, not an image (rejected)");
                     }
                 }
+                catch (OperationCanceledException) when (stop.IsCancellationRequested) { return null; }
+                catch (ObjectDisposedException) when (stop.IsCancellationRequested) { return null; }
                 catch (Exception ex)
                 {
                     Warn("emote " + id + " fetch " + url + " threw " + ex.GetType().Name + ": " + ex.Message);

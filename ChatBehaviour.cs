@@ -236,6 +236,12 @@ namespace TextChat
             InputGuard.MouseBlock = false;
             try { if (streams != null) streams.Stop(); } catch { }
             TtsHook.Player.Cancel();
+            if (root != null)
+            {
+                root.SetActive(false);
+                UnityEngine.Object.Destroy(root);
+                root = null;
+            }
             try { EmoteLoader.WipeCache(); } catch { }  // don't leave the emote disk cache behind
         }
 

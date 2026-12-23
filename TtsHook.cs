@@ -155,7 +155,7 @@ namespace TextChat
 
             try
             {
-                Type pv = FindType("PlayerVoice", "PlayerVoice");
+                Type pv = FindType("EHS.VoiceChat.PlayerVoice", "PlayerVoice");
                 if (pv != null) pvType = pv;   // keep the type for the property cache: isLocalPlayer/audioInput/metaVc are the authoritative local-owner source for EnsureInput
 
                 MethodInfo ui = pv != null ? AccessTools.Method(pv, "OnIsSpeakingChanged") : null;
@@ -794,18 +794,22 @@ namespace TextChat
 
         public static Type FindType(string fullName, string shortName)
         {
-            Type t = AccessTools.TypeByName(fullName);
-            if (t != null) return t;
-
-            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            // These types belong to the game interop assemblies. Looking there
+            // avoids enumerating unrelated Unity modules in a reload context.
+            foreach (var name in new[] { "Assembly-CSharp", "Assembly-CSharp-firstpass" })
             {
-                Type[] types;
-                try { types = asm.GetTypes(); }
-                catch (ReflectionTypeLoadException e) { types = e.Types.Where(x => x != null).ToArray(); }
+                Assembly assembly;
+                try { assembly = Assembly.Load(name); }
                 catch { continue; }
 
-                foreach (var x in types)
-                    if (x.Name == shortName) return x;
+                var exact = assembly.GetType(fullName, throwOnError: false);
+                if (exact != null) return exact;
+
+                Type[] types;
+                try { types = assembly.GetTypes(); }
+                catch (ReflectionTypeLoadException e) { types = e.Types; }
+                foreach (var candidate in types)
+                    if (candidate?.Name == shortName) return candidate;
             }
             return null;
         }
