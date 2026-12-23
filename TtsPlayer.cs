@@ -18,10 +18,13 @@ namespace TextChat
         private readonly Queue<float[]> queue = new Queue<float[]>();
         private float[] current;
         private int pos;
+        private bool fadeStart;        // apply the fade-in ramp to the head of `current` (only the first part of an utterance)
+        private bool speechOpen;       // an utterance is in progress: part boundaries then fade NOTHING (no dip per split)
+        private float[] held;          // tail samples held back one frame, until we know whether another part is still queued
         private long framesDelivered;
 
         /// <summary>True while there is speech to send (so other code can tell TTS is in progress).</summary>
-        public bool Active { get { lock (gate) return current != null || queue.Count > 0; } }
+        public bool Active { get { lock (gate) return current != null || held != null || queue.Count > 0; } }
 
         /// <summary>Utterances waiting or being played.</summary>
         public int Pending { get { lock (gate) return queue.Count + (current != null ? 1 : 0); } }
@@ -42,7 +45,10 @@ namespace TextChat
             {
                 queue.Clear();
                 current = null;
+                held = null;
                 pos = 0;
+                fadeStart = false;
+                speechOpen = false;
             }
         }
 
@@ -56,28 +62,57 @@ namespace TextChat
 
             lock (gate)
             {
-                if (current == null)
+                if (current == null && queue.Count > 0)
                 {
-                    if (queue.Count == 0) return false;
                     current = queue.Dequeue();
                     pos = 0;
+                    fadeStart = !speechOpen;   // fade in only at the very start of the utterance, not at every split boundary
+                    speechOpen = true;
                 }
 
-                for (int i = 0; i < frame.Length; i++)
+                int written = 0;
+
+                if (held != null)
                 {
-                    if (current != null && pos < current.Length)
+                    // The previous part's tail, held back one frame. If nothing else is queued the utterance is
+                    // ending: fade it out so it stops without a click. If the next part has arrived, emit it at
+                    // full level - there is no silence at the boundary, so no fade (no dip per split).
+                    bool ending = current == null && queue.Count == 0;
+                    int n = held.Length, take = Math.Min(n, frame.Length);
+                    for (int j = 0; j < take; j++)
                     {
-                        float s = current[pos];
-                        int fromEnd = current.Length - pos;
-                        if (pos < FadeSamples) s *= pos / (float)FadeSamples;
-                        if (fromEnd < FadeSamples) s *= fromEnd / (float)FadeSamples;
-                        frame[i] = s;
-                        pos++;
-                        if (pos >= current.Length) { current = null; pos = 0; }
+                        float s = held[j];
+                        if (ending) s *= (n - j) / (float)n;
+                        frame[written++] = s;
                     }
-                    else frame[i] = 0f;
+                    if (take < n) { var t = new float[n - take]; Array.Copy(held, take, t, 0, t.Length); held = t; }
+                    else { held = null; if (ending) speechOpen = false; }
+                    if (written >= frame.Length) return true;
                 }
 
+                while (written < frame.Length && current != null && pos < current.Length)
+                {
+                    int remaining = current.Length - pos;
+                    if (remaining <= FadeSamples && queue.Count == 0)
+                    {
+                        // Might be the utterance's tail: hold it back. A next part arriving meanwhile is emitted
+                        // un-faded next frame; otherwise it is faded out as the end of the utterance.
+                        held = new float[remaining];
+                        Array.Copy(current, pos, held, 0, remaining);
+                        current = null;
+                        pos = 0;
+                        break;
+                    }
+
+                    float s = current[pos];
+                    if (fadeStart && pos < FadeSamples) s *= pos / (float)FadeSamples;
+                    frame[written++] = s;
+                    pos++;
+                    if (pos >= current.Length) { current = null; pos = 0; }
+                }
+
+                if (written == 0) return false;
+                for (int z = written; z < frame.Length; z++) frame[z] = 0f;   // a partial frame (tail held back) must not leave stale samples behind: the callers copy the WHOLE array
                 framesDelivered++;
                 return true;
             }

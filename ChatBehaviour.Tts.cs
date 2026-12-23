@@ -88,8 +88,11 @@ namespace TextChat
                 else if (Time.unscaledTime - ttsWaitStart > 2f)
                 {
                     TtsHook.Player.Cancel();
+                    try { Plugin.Instance.Log.LogWarning("[TextChat] TTS watchdog fired: " + TtsHook.Describe()); } catch { }
                     Dbg("TTS watchdog fired: speech was active but 0 frames were replaced (seen " + TtsHook.FramesSeen + ", replaced " + TtsHook.FramesReplaced + ", dropped-muted " + TtsHook.MuteDrops + ")");
-                    AddLocal(LocalKind.Error, "TTS: nobody heard that - the speech couldn't get into the voice stream. Turn on DebugLog, retry, then check the BepInEx log and /ttsconfig status.");
+                    AddLocal(LocalKind.Error, "TTS: nobody heard that - the speech couldn't get into the voice stream." +
+                        (TtsHook.LastProblem != null ? " Last problem: " + TtsHook.LastProblem + "." : "") +
+                        " /ttsconfig status shows the full state.");
                 }
             }
 
@@ -97,6 +100,7 @@ namespace TextChat
             {
                 TtsHook.Dropped = false;
                 TtsService.Default.CancelAll();
+                try { Plugin.Instance.Log.LogWarning("[TextChat] TTS dropped: " + TtsHook.Describe()); } catch { }
                 Dbg("TTS dropped" + (TtsHook.MuteStateUnknown ? " (mute state was unreadable - kept silent to be safe)" : " (you are muted)") + "; drops so far: muted " + TtsHook.MuteDrops + ", unreadable " + TtsHook.UnknownDrops);
                 if (TtsHook.MuteStateUnknown) AddLocal(LocalKind.Error, "TTS: I couldn't read your mute state, so I kept it silent to be safe. /ttsconfig status has details.");
                 else AddLocal(LocalKind.Info, "TTS: you're muted, so nobody heard that. Unmute and try again.");
@@ -120,7 +124,17 @@ namespace TextChat
                 return;
             }
 
+            if (string.IsNullOrEmpty(Settings.TtsVoice.Value))
+            {
+                AddLocal(LocalKind.Error, "TTS: no voice is selected. Pick one with /ttsconfig Voice <name> (run /ttsconfig voices to see the options).");
+                return;
+            }
+
             if (!TtsHook.InstalledInput) { AddLocal(LocalKind.Error, "TTS can't reach the game's voice chat. /ttsconfig status shows why."); return; }
+
+            // Resolve the local voice input now (best effort) so the fallback can arm as soon as needed.
+            // A failure is not fatal here - it is reported by the watchdog if it matters.
+            TtsHook.EnsureInput();
 
             var svc = TtsService.Default;
             svc.Start();
@@ -143,8 +157,8 @@ namespace TextChat
 
             var parts = TtsText.Split(text, Settings.TtsMaxChars);
             // Volume 100 stands for MaxLevel (the voice's real 0-100 level), so the effective level
-            // scales with it: volume 50 -> half of MaxLevel, volume 125 -> 25% above MaxLevel.
-            // Anything above the voice's max is clamped by the synth, so this is safe.
+            // scales with it: volume 50 -> half of MaxLevel. Both sliders are 0-100, so the result is
+            // always within the voice's 0-100 range (the synth clamps to 0-100 anyway).
             int vol = (int)Math.Round(Settings.TtsVolume.Value * Settings.TtsMaxLevel.Value / 100f);
             var ids = new List<int>();
             foreach (var part in parts)
@@ -191,7 +205,7 @@ namespace TextChat
             var names = svc.RefreshVoices(300);    // keep the main-thread wait short; on timeout the already-loaded list is printed
             if (names.Count == 0) { AddLocal(LocalKind.Info, "Still loading the voice list... try again in a moment."); return; }
 
-            string current = string.IsNullOrEmpty(Settings.TtsVoice.Value) ? "the Windows default" : Settings.TtsVoice.Value;
+            string current = string.IsNullOrEmpty(Settings.TtsVoice.Value) ? "none selected" : Settings.TtsVoice.Value;
             AddLocal(LocalKind.Info, "Installed voices (" + names.Count + " total, using " + current + "):");
             foreach (var n in names) AddLocal(LocalKind.Info, "  " + n);
             AddLocal(LocalKind.Info, "  Pick one with /ttsconfig Voice <name>");
@@ -206,6 +220,9 @@ namespace TextChat
             AddLocal(LocalKind.Info, "Text-to-speech is " + (Settings.TtsEnabled.Value ? "ON" : "OFF") + ".");
             AddLocal(LocalKind.Info, "  Speech engine: " + (svc.Problem != null ? "not available (" + svc.Problem + ")"
                                                          : svc.Ready ? "ready, " + svc.VoiceNames.Count + " voice(s)" : "starting..."));
+            AddLocal(LocalKind.Info, "  TTS voice: " + (string.IsNullOrEmpty(Settings.TtsVoice.Value) ? "none selected - pick one with /ttsconfig Voice <name> (/ttsconfig voices lists them)" : Settings.TtsVoice.Value));
+            int effVol = Math.Max(0, Math.Min(100, (int)Math.Round(Settings.TtsVolume.Value * Settings.TtsMaxLevel.Value / 100f)));
+            AddLocal(LocalKind.Info, "  TTS volume: " + effVol + "/100 (slider " + Settings.TtsVolume.Value + " x MaxLevel " + Settings.TtsMaxLevel.Value + ")");
             AddLocal(LocalKind.Info, "  Voice chat: " + TtsHook.Describe());
             AddLocal(LocalKind.Info, "  /tts splits long text into up to " + TtsPartsPerCommand + " parts of " + Settings.TtsMaxChars + " characters and speaks them in order (each part longer than " + TtsService.MaxSeconds + "s of speech is cut off).");
         }

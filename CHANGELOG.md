@@ -1,5 +1,15 @@
 # Changelog
 
+## v1.5.1
+
+### Fixed
+- Emote cache self-heals if it's over the cap or tampered with.
+- Twitch IRC pending buffer capped at 1 MB.
+- Stream-linker no longer leaks HttpClient instances.
+- IME cursor now follows the grown input bar.
+- "N stream messages hidden" notice shows the correct platform (was always Twitch).
+- Better error messages for `go.twitch.tv` vanity and `player.twitch.tv` embed links.
+
 ## v1.5.0
 
 ### New
@@ -14,11 +24,3 @@
 - Smarter history recall: `Up` at the start of your text walks to older messages; `Down` past the newest restores what you were typing.
 - Smooth wheel scrolling over the chat.
 - `Enter` no longer auto-applies the highlighted suggestion (`Tab` does that).
-
-### Fixed
-- Emote cache self-heals if it's over the cap or tampered with.
-- Twitch IRC pending buffer capped at 1 MB.
-- Stream-linker no longer leaks HttpClient instances.
-- IME cursor now follows the grown input bar.
-- "N stream messages hidden" notice shows the correct platform (was always Twitch).
-- Better error messages for `go.twitch.tv` vanity and `player.twitch.tv` embed links.

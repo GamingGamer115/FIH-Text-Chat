@@ -1,5 +1,4 @@
-# EDIT THIS: path to your fresh build output (your TextChat project's bin\Release\net6.0\TextChat.dll)
-$src = "C:\Path\To\your-build\bin\Release\net6.0\TextChat.dll"
+$src = "C:\Users\jayde_ek2biml\Downloads\Flipping Is Hard stuff\My FIH Mods\Textchat\bin\Release\net6.0\TextChat.dll"
 $dst = "C:\Program Files (x86)\Steam\steamapps\common\Flipping is Hard\BepInEx\plugins\TextChat\TextChat.dll"
 $si = Get-Item $src
 $di = Get-Item $dst

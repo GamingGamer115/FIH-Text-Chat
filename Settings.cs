@@ -109,12 +109,12 @@ namespace TextChat
             TtsEnabled = Bool(cfg, "TextToSpeech", "Enabled", true,
                 "Turn the /tts command on or off. It speaks what you type through your microphone channel, so everyone near you hears it, with or without this mod. Windows only.");
             TtsVoice = TextSetting(cfg, "TextToSpeech", "Voice", "", false, null,
-                "Which installed Windows voice to use. Empty = the Windows default. List them with /ttsconfig voices.",
-                "an installed voice name, or 'default'", ValidateVoice);
+                "Which installed Windows voice to use. Empty = no voice selected, and /tts refuses until you pick one. List them with /ttsconfig voices; 'default' clears the voice.",
+                "an installed voice name (or 'default' to clear)", ValidateVoice);
             TtsRate = Int(cfg, "TextToSpeech", "Rate", 0, -10, 10, "Speaking speed: -10 (slowest) to 10 (fastest), 0 = normal.", "-3", "0", "3", "6");
-            TtsVolume = Int(cfg, "TextToSpeech", "Volume", 100, 0, 125, "How loud the voice is, 0 to 125. 100 = MaxLevel.", "50", "75", "100", "125");
+            TtsVolume = Int(cfg, "TextToSpeech", "Volume", 100, 0, 100, "How loud the voice is, 0 to 100. 100 = MaxLevel (the voice's full 0-100 range).", "50", "75", "100");
             TtsMaxLevel = Int(cfg, "TextToSpeech", "MaxLevel", 100, 0, 100, "The real volume that 100 stands for, on the voice's 0-100 scale. Lower it to cap how loud 100 gets.", "40", "66", "80", "100");
-            TtsHearYourself = Bool(cfg, "TextToSpeech", "HearYourself", false, "Also play the speech on your own speakers.");
+            TtsHearYourself = Bool(cfg, "TextToSpeech", "HearYourself", true, "Also play the speech on your own speakers.");
             foreach (var si in TtsAll) if (si.Name == "Voice") si.ExamplesFunc = () => new[] { "default" }.Concat(TtsService.Default.VoiceNames);
 
             Target = All;

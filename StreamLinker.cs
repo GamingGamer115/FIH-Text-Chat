@@ -79,6 +79,7 @@ namespace TextChat
             if (cts != null)
             {
                 try { cts.Cancel(); } catch { }
+                try { cts.Dispose(); } catch { }
                 cts = null;
             }
             running = false;
@@ -126,7 +127,8 @@ namespace TextChat
 
             if (targets.Count == 0)
             {
-                Report(StreamEvent.Status(StreamPlatform.Twitch, "Stream link", "turned on, but no link is set yet. Use /streamlink url <link>."));
+                if (string.IsNullOrWhiteSpace(cfg.Url))
+                    Report(StreamEvent.Status(StreamPlatform.Twitch, "Stream link", "turned on, but no link is set yet. Use /streamlink url <link>."));
                 return;
             }
 
@@ -176,7 +178,12 @@ namespace TextChat
                 }
 
                 if (now - windowStart >= 1.0) { windowStart = now; windowCount = 0; }
-                if (windowCount >= perSecond) { if (hidden == 0) hiddenSince = now; hidden++; hiddenPlatform = e.Platform; continue; }
+                if (windowCount >= perSecond)
+                {
+                    if (hidden == 0) { hiddenSince = now; hiddenPlatform = e.Platform; }
+                    hidden++;
+                    continue;
+                }
                 windowCount++;
                 deliver(e);
             }

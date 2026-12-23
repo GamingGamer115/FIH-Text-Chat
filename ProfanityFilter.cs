@@ -10,8 +10,8 @@ namespace TextChat
     ///
     /// - Latin-script words (English, Spanish, French, German, Portuguese, Italian, Dutch, Polish, Turkish...) match
     ///   WHOLE words only (so "class" is safe), ignoring accents (cabrón = cabron), with simple leetspeak (sh1t, f@ck),
-    ///   stretched letters (fuuuck), common endings (-ing, -er, -s...) and near-misspellings
-    ///   one edit away (fock -> fuck); a whitelist keeps ordinary words like cook / like / shirt.
+    ///   stretched letters (fuuuck) and common endings (-ing, -er, -s...);
+    ///   a whitelist keeps ordinary words like cook / like / shirt.
     /// - A few strong stems also match inside longer words (motherfucker).
     /// - Words in other scripts (Chinese, Japanese, Korean, Russian...) match anywhere in the text, because those
     ///   languages don't separate words with spaces.
@@ -309,42 +309,7 @@ namespace TextChat
             foreach (var st in StemsC)
                 if (collapsed.Length >= st.Length && collapsed.Contains(st)) return true;
 
-            if (FuzzyBad(norm) || FuzzyBad(collapsed)) return true;
             return false;
-        }
-
-        // Catch near-misspellings one edit away (fock -> fuck, sh1t's sibling "sh1t" already works).
-        // Both sides must be 4+ chars so that short ordinary words stay untouched, and the Safe
-        // set guards the legitimate words that ARE one edit away (cook vs cock, like vs kike...).
-        private static bool FuzzyBad(string s)
-        {
-            if (s.Length < 4 || Safe.Contains(s)) return false;
-            foreach (var w in Words)
-            {
-                if (w.Length < 4) continue;
-                if (Math.Abs(w.Length - s.Length) > 1) continue;
-                if (OneEditAway(s, w)) return true;
-            }
-            return false;
-        }
-
-        // True when a and b differ by exactly one substitution, insertion, or deletion (early exit).
-        private static bool OneEditAway(string a, string b)
-        {
-            int n = Math.Min(a.Length, b.Length);
-            int i = 0;
-            while (i < n && a[i] == b[i]) i++;
-            if (i == n) return a.Length != b.Length;          // one char added at the end
-            if (a.Length == b.Length)
-            {
-                int diff = 0;
-                for (int k = i; k < a.Length; k++)
-                    if (a[k] != b[k] && ++diff > 1) return false;
-                return true;                                   // exactly one substitution after the shared prefix
-            }
-            string longer = a.Length > b.Length ? a : b;
-            string shorter = a.Length > b.Length ? b : a;
-            return longer.Substring(i + 1) == shorter.Substring(i);   // one char inserted/deleted, rest aligned
         }
 
         // Ordinal search of a string inside a char array (string.ToLowerInvariant can change

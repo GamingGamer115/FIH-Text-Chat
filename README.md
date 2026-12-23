@@ -1,80 +1,35 @@
-# FIH-Text-Chat
+# Text Chat 1.5.1 (Flipping is Hard, BepInEx IL2CPP)
 
-| Keybind | Feature |
-| --- | --- |
-| `T` | Open chat |
-| `/` | Open a command |
-| `Enter` | Send a message |
-| `Shift+Enter` | New line (multi-line input) |
-| `Esc` | Cancel/close chat |
-| `Tab` | Complete a command or player name (hold to keep stepping) |
-| `Up` / `Down` | Move through autocomplete suggestions (hold to keep stepping) |
-| `Up` / `Down` with the caret at the start | Recall sent messages and commands; Down past the newest restores what you were typing |
-| `Shift+Up` / `Shift+Down` | Select text in the input box |
-| `Ctrl+Backspace` | Delete the word before the cursor (or the selected text) |
-| `Ctrl+Delete` | Delete the word after the cursor (or the selected text) |
-| `Ctrl+C` after selecting text | Copy selected chat text |
+Build: `dotnet build -c Release` (edit `GameDir` in TextChat.csproj if your install folder differs).
+The DLL is copied to `BepInEx\plugins` automatically.
 
-## Features
-- Multiplayer chat. Messages up to 450 characters are sent as one message.
-- **Text-to-speech**: `/tts <text>` says the text through your voice chat — everyone who can hear you hears it, with or without this mod. Windows-only, uses your installed Windows voices, nothing to install. `/ttsstop` stops it, `/ttsconfig` manages it (voice, rate, volume, and more). Bad words read as "beep", links as "link" (150 chars per spoken part).
-- **Multi-line input** (on by default): the chat box grows over several lines as you type (Discord-style), with a character counter (`typed / limit`), its own scrollbar, and wheel scrolling over the input. `MultiLineInput` off restores the single-line box.
-- Commands: help, history clearing, muting, action messages, configuration, text-to-speech, version checks, and stream chat linking.
-- Autocomplete: press Tab to complete commands and player names; type @ followed by a name to get mention suggestions. Use Up/Down to navigate suggestions; hold them to keep stepping.
-- History recall: Up at the start of your text walks to older messages, Down walks back and restores your in-progress text.
-- Word deletion: Ctrl+Backspace / Ctrl+Delete removes whole words in the chat box, including any selected text.
-- Mentions: highlight messages that mention your name and optionally play a ping sound.
-- Chat history and timestamps: adjustable history length, message fade duration, smooth wheel scrolling, timestamps, and 12-/24-hour formatting.
-- Link controls: block links and received messages, or click a link while chat is open and confirm before opening it.
-- Profanity filtering: masks detected words with # characters. The filter includes multiple languages and supports a custom word list.
-- Persistent mutes: muted players remain muted after restarting the game.
-- In-game configuration: view, change, and reset settings with /config, /ttsconfig, or /streamlink; changes are validated before they are applied.
-- Text selection: drag across chat text and press Ctrl+C to copy it.
-- Stream chat linking: messages from your Twitch or YouTube live chat appear in your in-game chat (only on your screen), with a platform icon or badge, a per-second cap so a busy stream can't flood the chat, and Twitch emotes rendered as images (still and animated) where their name appears in the message.
+Open chat: T (or / for a command). Send: Enter. Cancel: Esc. Tab completes, Up/Down pick a suggestion.
+Empty box + Up/Down: recall what you sent (messages and commands). Drag over chat text, Ctrl+C copies.
+Links are clickable while the chat is open; you get an "Open this link?" question first (/config LinkWarning false turns it off).
 
-Multiplayer Note: Players need Text Chat installed to see messages sent through this mod. Players without it can still appear in join/leave notifications. Text-to-speech is the exception: it speaks through the game's own voice chat, so everyone nearby hears it regardless of whether they have the mod.
+Commands: /help /clear /mute <player> /unmute <player|all> /mutelist /me <action> /config [setting] [value] /version
+Every setting is in BepInEx\config\com.gaminggamer.textchat.cfg and can be changed in game with /config.
+Size: /config HudScale 0.5 (half size) ... /config HudScale 2 (double size); 0.1 to 4.
+While you type, every other mod (and the game) is told that no key, button or axis is pressed, so hotkeys in other mods don't fire. Mouse clicks are hidden from other mods only while the pointer is over the chat. This is always on and has no setting. (Mods that read input some other way, or via OnGUI, aren't covered.)
+Other mods can also check "is the player typing in chat?" with AppDomain.CurrentDomain.GetData("TextChat.IsTyping") (a bool).
+Extra bad words: BepInEx\config\TextChat.BadWords.txt   Muted players: BepInEx\config\TextChat.Muted.txt
 
-## Settings overview
-All settings can be viewed and changed with '/config'. Use '/config reset <setting>' to restore one default, or '/config reset all' to restore every default.
-| Setting | Default | Purpose |
-| --- | --- | --- |
-| `MessageVisibleSeconds` | `10` | How long messages remain visible while chat is closed (2–120 seconds). |
-| `FilterProfanity` | `true` | Mask detected profanity. |
-| `BlockLinks` | `false` | Remove web links from sent and received messages instead of making them clickable. |
-| `LinkWarning` | `true` | Ask for confirmation before opening a clicked link. |
-| `MaxHistory` | `300` | Maximum number of chat lines in scroll-back history (50–1000). |
-| `Timestamps` | `true` | Show timestamps on messages. |
-| `Timestamp24Hour` | `true` | Use 24-hour timestamps instead of 12-hour AM/PM. |
-| `MentionHighlight` | `true` | Highlight messages that mention you. |
-| `MentionPlainName` | `true` | Treat your plain name as a mention as well as `@name`. |
-| `MentionSound` | `true` | Play a sound when you are mentioned. |
-| `PingVolume` | `0.5` | Mention-ping volume (0–1). |
-| `OffsetX` | `4` | Horizontal chat offset from the right edge (−600–1700). |
-| `HudScale` | `1` | Size of the whole chat (0.5 = half, 2 = double) (range: 0.1 – 4) |
-| `OffsetY` | `0` | Vertical chat offset from screen center (−480–480). |
-| `ShowCharCounter` | `true` | Show the "typed / limit" character counter in the chat box; when off, the box uses its full width. |
-| `MultiLineInput` | `true` | Let the chat box grow over several lines (Shift+Enter for new lines). Off = single-line box. |
-| `OpenKey` | `T` | Key that opens chat. |
-| `SendKey` | `Enter` | Key that sends a message. |
-| `SlashOpensCommand` | `true` | Open chat with `/` already entered when the slash key is pressed. |
-| `DebugLog` | `false` | Write chat network and internal debug information (including text-to-speech activity) to the BepInEx log. |
+## Stream chat linking (Twitch / YouTube -> your game chat, only on your screen)
+Turn it on with `/streamlink Enabled true` (or in the config: [StreamLink] Enabled = true). It only connects while you are in a lobby.
+- Twitch: `/streamlink url https://twitch.tv/yourchannel`. Nothing else needed (anonymous, read-only).
+- YouTube: `/streamlink url https://youtube.com/watch?v=VIDEOID` plus a free API key: `/streamlink YouTubeApiKey <key>`.
+  Put the key in the config file instead of typing it in game while you stream.
+- `/streamlink` lists the settings, `/streamlink status` shows the connection, `/streamlink reset <setting|all>` resets.
+- Messages show a Twitch / YouTube icon before the name. `MaxPerSecond` limits how many show per second.
+- Twitch messages show a small row of emote images under the text (up to 10 per message; extra names stay as text).
+  `ShowEmotes` turns it off. Emotes download once from Twitch and are cached in `BepInEx\emotes\`.
 
-Stream chat linking is managed with '/streamlink' (view with '/streamlink', reset with '/streamlink reset <setting|all>').
-| Setting | Default | Purpose |
-| --- | --- | --- |
-| `Enabled` | `true` | Turn stream chat linking on or off. Connects only while in a lobby. |
-| `Url` | *(none)* | Your Twitch channel link and/or YouTube live link (separated by a space). |
-| `YouTubeApiKey` | *(none)* | Free YouTube Data API key, needed for YouTube links. |
-| `ShowIcons` | `true` | Show a Twitch / YouTube icon before the viewer's name. When off, a colored `[Twitch]` / `[YouTube]` text badge is shown instead. |
-| `ShowEmotes` | `true` | Render Twitch emotes as images (still and animated) where their name appears in a message; falls back to the text name if an emote can't load. |
-| `MaxPerSecond` | `3` | Most stream messages shown per second (1–10); extras are hidden. |
+`/version` lists who runs which Text Chat version, and who has no Text Chat.
 
-Text-to-speech is managed with '/ttsconfig' (view with '/ttsconfig', reset with '/ttsconfig reset <setting|all>', list installed voices with '/ttsconfig voices', check the voice-chat hook with '/ttsconfig status').
-| Setting | Default | Purpose |
-| --- | --- | --- |
-| `Enabled` | `true` | Turn the `/tts` command on or off. |
-| `Voice` | *(Windows default)* | Which installed Windows voice to use; list them with `/ttsconfig voices`. |
-| `Rate` | `0` | Speaking speed: −10 (slowest) to 10 (fastest), 0 = normal. |
-| `Volume` | `100` | How loud the voice is, 0–125. 100 = MaxLevel. |
-| `MaxLevel` | `100` | The real volume that 100 stands for (0–100); lower it to cap how loud the voice gets. |
-| `HearYourself` | `false` | Also play the speech on your own speakers. |
+## Text-to-speech (/tts)
+`/tts <text>` says the text through your voice chat. Everyone who can hear you hears it, with or without this mod.
+It uses Windows' built-in voices (nothing to install; Windows only). While it speaks it replaces your microphone.
+If you are muted, nobody hears it (you get a note). `/ttsstop` stops it.
+`/ttsconfig` lists the settings (Enabled, Voice, Rate, Volume, MaxChars, HearYourself); Tab shows examples.
+`/ttsconfig voices` lists the installed voices, `/ttsconfig status` shows whether the voice chat hook is working.
+Bad words are read as "beep" and links as "link". The "speaking" indicator is kept off for you while it speaks (best effort).

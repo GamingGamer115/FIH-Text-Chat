@@ -1420,7 +1420,7 @@ namespace TextChat
             if (e.EmoteIds != null && Settings.StreamLinkShowEmotes.Value) EmoteLoader.Request(e.EmoteIds);
 
             // If the player is reading older messages, keep their view where it is.
-            if (typing && scroll > 1f) scroll += e.Height + LineSpacing;
+                        if (typing && scroll > 1f) { scroll += e.Height + LineSpacing; targetScroll += e.Height + LineSpacing; }
 
             TrimHistory();
         }

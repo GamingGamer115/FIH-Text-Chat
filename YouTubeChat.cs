@@ -181,22 +181,25 @@ namespace TextChat
                     // ---- 1. find the live chat of the video ----
                     string url = baseUrl + "/videos?part=liveStreamingDetails&id=" + Uri.EscapeDataString(videoId) + "&key=" + Uri.EscapeDataString(apiKey);
                     var res = await http.GetAsync(url, ct).ConfigureAwait(false);
+                    bool ok = res.IsSuccessStatusCode;
+                    int status = (int)res.StatusCode;
                     string body = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    res.Dispose();
 
-                    if (!res.IsSuccessStatusCode)
+                    if (!ok)
                     {
-                        var e = YouTubeParse.ParseApiError((int)res.StatusCode, body);
+                        var e = YouTubeParse.ParseApiError(status, body);
                         if (e.Reason == "quotaExceeded" || e.Reason == "dailyLimitExceeded")
                         {
                             if (!saidQuota) { saidQuota = true; Err("today's YouTube quota is used up. I'll check again in 30 minutes (it resets daily)."); }
                             await Wait(TimeSpan.FromMinutes(30), ct).ConfigureAwait(false);
                             continue;
                         }
-                        if (e.Reason == "keyInvalid" || e.Reason == "badRequest" || (int)res.StatusCode == 400)
+                        if (e.Reason == "keyInvalid" || e.Reason == "badRequest" || status == 400)
                         { Err("YouTube didn't accept the API key. Check it with /streamlink YouTubeApiKey <key>. (" + e.Message + ")"); return; }
-                        if (e.Reason == "accessNotConfigured" || e.Reason == "forbidden" || (int)res.StatusCode == 403)
+                        if (e.Reason == "accessNotConfigured" || e.Reason == "forbidden" || status == 403)
                         { Err("YouTube refused the request: " + (e.Message.Length > 0 ? e.Message : "forbidden") + " (the key needs the YouTube Data API v3 turned on)"); return; }
-                        throw new HttpRequestException("HTTP " + (int)res.StatusCode);
+                        throw new HttpRequestException("HTTP " + status);
                     }
 
                     saidQuota = false; netFail = 0;
@@ -245,11 +248,14 @@ namespace TextChat
                 try
                 {
                     var res = await http.GetAsync(url, ct).ConfigureAwait(false);
+                    bool ok = res.IsSuccessStatusCode;
+                    int status = (int)res.StatusCode;
                     string body = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
+                    res.Dispose();
 
-                    if (!res.IsSuccessStatusCode)
+                    if (!ok)
                     {
-                        var e = YouTubeParse.ParseApiError((int)res.StatusCode, body);
+                        var e = YouTubeParse.ParseApiError(status, body);
                         if (e.Reason == "liveChatEnded" || e.Reason == "liveChatNotFound") { Info("the stream's chat ended."); await Wait(TimeSpan.FromSeconds(30), ct).ConfigureAwait(false); return true; }
                         if (e.Reason == "quotaExceeded" || e.Reason == "dailyLimitExceeded")
                         {
@@ -258,9 +264,9 @@ namespace TextChat
                             continue;
                         }
                         if (e.Reason == "rateLimitExceeded" || e.Reason == "userRateLimitExceeded") { await Wait(TimeSpan.FromSeconds(30), ct).ConfigureAwait(false); continue; }
-                        if ((int)res.StatusCode == 401 || (int)res.StatusCode == 403)
+                        if (status == 401 || status == 403)
                         { Err("YouTube won't let an API key read this chat: " + (e.Message.Length > 0 ? e.Message : "forbidden") + ". It may need a sign-in."); return false; }
-                        throw new HttpRequestException("HTTP " + (int)res.StatusCode);
+                        throw new HttpRequestException("HTTP " + status);
                     }
 
                     saidQuota = false; fail = 0;

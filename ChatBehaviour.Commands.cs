@@ -295,7 +295,7 @@ namespace TextChat
                 var target = CommandEngine.FindSetting(all, toks[1]);
                 if (target == null) { UnknownSetting(cmd, all, toks[1]); return; }
                 target.Reset();
-                AddLocal(LocalKind.Success, target.Name + " was reset to its default (" + target.GetValue() + ").");
+                AddLocal(LocalKind.Success, target.Name + " was reset to its default " + (string.IsNullOrEmpty(target.GetValue()) ? "(empty)." : "(" + target.GetValue() + ")."));
                 return;
             }
 
@@ -324,7 +324,8 @@ namespace TextChat
             string note = "";
             if (setting.Name == "Timestamps" || setting.Name == "Timestamp24Hour") note = " (applies to new messages)";
             if (stream) note = StreamNote(setting);
-            AddLocal(LocalKind.Success, setting.Name + " is now " + setting.GetValue() + "." + note);
+            string cur = setting.GetValue();
+            AddLocal(LocalKind.Success, string.IsNullOrEmpty(cur) ? setting.Name + " was cleared." : setting.Name + " is now " + cur + "." + note);
         }
 
         // what to tell the player after a stream setting changed

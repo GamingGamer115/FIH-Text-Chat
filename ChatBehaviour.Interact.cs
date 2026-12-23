@@ -501,7 +501,7 @@ namespace TextChat
                 {
                     int h = e.HeadPlainLen;
                     if (a < h) rects += DrawSelRange(pl, pl.Text, pl.BodyRt, a, Math.Min(b, h - 1));
-                    if (b > h) rects += DrawSelRange(pl, pl.TailText, pl.TailRt, Math.Max(a, h) - h, b - h);
+                    if (b >= h) rects += DrawSelRange(pl, pl.TailText, pl.TailRt, Math.Max(a, h) - h, b - h);
                 }
                 else if (e != null)
                 {

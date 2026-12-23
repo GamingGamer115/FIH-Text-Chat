@@ -12,7 +12,7 @@ namespace TextChat
     {
         public const string Guid = "com.gaminggamer.textchat";
         public const string Name = "Text Chat";
-        public const string Version = "1.5.0";
+        public const string Version = "1.5.1";
 
         internal static Plugin Instance;
         internal static MuteList Mutes;
