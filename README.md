@@ -27,13 +27,13 @@
 - Chat history and timestamps: adjustable history length, message fade duration, smooth wheel scrolling, timestamps, and 12-/24-hour formatting.
 - Link controls: block links and received messages, or click a link while chat is open and confirm before opening it.
 - Profanity filtering: masks detected words with # characters. The filter includes multiple languages and supports a custom word list.
-- Autocorrect (off by default): fixes common typos, tidies sentence starts and double spaces, and checks spelling against a bundled word list. Only in the messages you send, with a line showing what changed. It never touches URLs, numbers or @mentions.
+- Autocorrect (off by default): fixes common typos and checks spelling in the messages you send, and shows what changed. Never touches URLs, numbers or @mentions.
 - Persistent mutes: muted players remain muted after restarting the game.
 - In-game configuration: view, change, and reset settings with /config, /ttsconfig, or /streamlink; changes are validated before they are applied.
 - Text selection: drag across chat text and press Ctrl+C to copy it.
 - Stream chat linking: messages from your Twitch or YouTube live chat appear in your in-game chat (only on your screen), with a platform icon or badge, a per-second cap so a busy stream can't flood the chat, and Twitch emotes rendered as images (still and animated) where their name appears in the message.
 
-- Input guard: while the chat is open, every other mod (and the game) is told that no key, button or axis is pressed, so hotkeys in other mods don't fire while you type. Mouse clicks are hidden from other mods only while the pointer is over the chat. Always on, no setting. Other mods can also check `AppDomain.CurrentDomain.GetData("TextChat.IsTyping")` (a bool).
+- Input guard (always on): while the chat is open, other mods are told no keys are pressed, so their hotkeys don't fire while you type; mouse clicks are hidden from them only while the pointer is over the chat.
 
 Multiplayer Note: Players need Text Chat installed to see messages sent through this mod. Players without it can still appear in join/leave notifications. Text-to-speech is the exception: it speaks through the game's own voice chat, so everyone nearby hears it regardless of whether they have the mod.
 
@@ -48,7 +48,7 @@ All settings can be viewed and changed with '/config'. Use '/config reset <setti
 | `MaxHistory` | `300` | Maximum number of chat lines in scroll-back history (50–1000). |
 | `Timestamps` | `true` | Show timestamps on messages. |
 | `Timestamp24Hour` | `true` | Use 24-hour timestamps instead of 12-hour AM/PM. |
-| `Autocorrect` | `false` | Fix common typos, tidy spacing, and check spelling in the messages you send; you get a short line saying what was fixed. |
+| `Autocorrect` | `false` | Fix typos and check spelling in the messages you send; shows what was fixed. |
 | `MentionHighlight` | `true` | Highlight messages that mention you. |
 | `MentionPlainName` | `true` | Treat your plain name as a mention as well as `@name`. |
 | `MentionSound` | `true` | Play a sound when you are mentioned. |
@@ -84,4 +84,4 @@ Text-to-speech is managed with '/ttsconfig' (view with '/ttsconfig', reset with 
 | `Volume` | `100` | How loud the voice is, 0–100. 100 = MaxLevel (the voice's full 0–100 range). |
 | `MaxLevel` | `100` | The real volume that 100 stands for (0–100); lower it to cap how loud the voice gets. |
 | `HearYourself` | `true` | Also play the speech on your own speakers. |
-| `AutoTTS` | `false` | Speak every plain chat message you send, like /tts (commands and /me are never spoken). |
+| `AutoTTS` | `false` | Speak every message you send, like /tts (commands and /me never spoken). |
