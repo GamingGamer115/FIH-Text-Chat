@@ -156,7 +156,7 @@ namespace TextChat
 
             try
             {
-                Type pv = FindType("PlayerVoice", "PlayerVoice");
+                Type pv = FindType("EHS.VoiceChat.PlayerVoice", "PlayerVoice");
                 if (pv != null) pvType = pv;   // keep the type for the property cache: isLocalPlayer/audioInput/metaVc are the authoritative local-owner source for EnsureInput
 
                 MethodInfo ui = pv != null ? AccessTools.Method(pv, "OnIsSpeakingChanged") : null;
@@ -755,7 +755,7 @@ namespace TextChat
                 {
                     const BindingFlags inst = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
                     Type t = aiType;
-                    if (t == null) t = FindType("MetaVoiceChat.VcAudioInput", "VcAudioInput");   // resolve by name first: audioIn.GetType() is the UnityEngine.Object base in this build and the lookup would silently find nothing
+                    if (t == null) t = FindType("MetaVoiceChat.Input.VcAudioInput", "VcAudioInput");   // resolve by name first: audioIn.GetType() is the UnityEngine.Object base in this build and the lookup would silently find nothing
                     if (t == null) t = audioIn.GetType();
                     audioMeta = t.GetProperty("metaVc", inst);
                     if (audioMeta == null) audioMeta = t.GetProperty("MetaVc", inst);
@@ -855,18 +855,33 @@ namespace TextChat
 
         public static Type FindType(string fullName, string shortName)
         {
-            Type t = AccessTools.TypeByName(fullName);
-            if (t != null) return t;
+            var assemblies = AppDomain.CurrentDomain.GetAssemblies()
+                .OrderByDescending(assembly => assembly.GetName().Name is "Assembly-CSharp" or "Assembly-CSharp-firstpass")
+                .ToArray();
 
-            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+            // Full-name lookup avoids enumerating unrelated IL2CPP wrapper types.
+            foreach (var assembly in assemblies)
+            {
+                try
+                {
+                    var type = assembly.GetType(fullName, throwOnError: false);
+                    if (type != null) return type;
+                }
+                catch (TypeLoadException) { }
+                catch (System.IO.FileNotFoundException) { }
+                catch (System.IO.FileLoadException) { }
+            }
+
+            // Older builds may have the same type under a different namespace.
+            foreach (var assembly in assemblies)
             {
                 Type[] types;
-                try { types = asm.GetTypes(); }
-                catch (ReflectionTypeLoadException e) { types = e.Types.Where(x => x != null).ToArray(); }
+                try { types = assembly.GetTypes(); }
+                catch (ReflectionTypeLoadException e) { types = e.Types; }
                 catch { continue; }
 
-                foreach (var x in types)
-                    if (x.Name == shortName) return x;
+                foreach (var type in types)
+                    if (type?.Name == shortName) return type;
             }
             return null;
         }
