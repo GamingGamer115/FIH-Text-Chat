@@ -27,6 +27,7 @@
 - Chat history and timestamps: adjustable history length, message fade duration, smooth wheel scrolling, timestamps, and 12-/24-hour formatting.
 - Link controls: block links and received messages, or click a link while chat is open and confirm before opening it.
 - Profanity filtering: masks detected words with # characters. The filter includes multiple languages and supports a custom word list.
+- Autocorrect (off by default): fixes common typos, tidies sentence starts and double spaces, and checks spelling against a bundled word list. Only in the messages you send, with a line showing what changed. It never touches URLs, numbers or @mentions.
 - Persistent mutes: muted players remain muted after restarting the game.
 - In-game configuration: view, change, and reset settings with /config, /ttsconfig, or /streamlink; changes are validated before they are applied.
 - Text selection: drag across chat text and press Ctrl+C to copy it.
@@ -47,6 +48,7 @@ All settings can be viewed and changed with '/config'. Use '/config reset <setti
 | `MaxHistory` | `300` | Maximum number of chat lines in scroll-back history (50–1000). |
 | `Timestamps` | `true` | Show timestamps on messages. |
 | `Timestamp24Hour` | `true` | Use 24-hour timestamps instead of 12-hour AM/PM. |
+| `Autocorrect` | `false` | Fix common typos, tidy spacing, and check spelling in the messages you send; you get a short line saying what was fixed. |
 | `MentionHighlight` | `true` | Highlight messages that mention you. |
 | `MentionPlainName` | `true` | Treat your plain name as a mention as well as `@name`. |
 | `MentionSound` | `true` | Play a sound when you are mentioned. |
@@ -56,6 +58,8 @@ All settings can be viewed and changed with '/config'. Use '/config reset <setti
 | `OffsetY` | `0` | Vertical chat offset from screen center (−480–480). |
 | `ShowCharCounter` | `true` | Show the "typed / limit" character counter in the chat box; when off, the box uses its full width. |
 | `MultiLineInput` | `true` | Let the chat box grow over several lines (Shift+Enter for new lines). Off = single-line box. |
+| `OpacityChat` | `0.5` | Opacity of the chat background, 0 (transparent) to 1 (fully dark). |
+| `OpacityInput` | `0.92` | Opacity of the input box background, 0 (transparent) to 1 (fully dark). |
 | `OpenKey` | `T` | Key that opens chat. |
 | `SendKey` | `Enter` | Key that sends a message. |
 | `SlashOpensCommand` | `true` | Open chat with `/` already entered when the slash key is pressed. |
@@ -80,3 +84,4 @@ Text-to-speech is managed with '/ttsconfig' (view with '/ttsconfig', reset with 
 | `Volume` | `100` | How loud the voice is, 0–100. 100 = MaxLevel (the voice's full 0–100 range). |
 | `MaxLevel` | `100` | The real volume that 100 stands for (0–100); lower it to cap how loud the voice gets. |
 | `HearYourself` | `true` | Also play the speech on your own speakers. |
+| `AutoTTS` | `false` | Speak every plain chat message you send, like /tts (commands and /me are never spoken). |

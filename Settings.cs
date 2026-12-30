@@ -18,7 +18,8 @@ namespace TextChat
         public static readonly List<SettingInfo> TtsAll = new List<SettingInfo>();      // /ttsconfig    // /streamlink
         private static List<SettingInfo> Target = All;                                   // which list the builders below add to
 
-        public static ConfigEntry<float> MessageVisibleSeconds, OffsetX, OffsetY, PingVolume, HudScale;
+        public static ConfigEntry<float> MessageVisibleSeconds, OffsetX, OffsetY, PingVolume, HudScale, OpacityChat, OpacityInput;
+        public static ConfigEntry<bool> Autocorrect;
         public static ConfigEntry<int> MaxHistory;
         public static ConfigEntry<bool> FilterProfanity, BlockLinks, LinkWarning, Timestamps, Timestamp24Hour,
             MentionHighlight, MentionPlainName, MentionSound, SlashOpensCommand, DebugLog, ShowCharCounter,
@@ -26,7 +27,7 @@ namespace TextChat
         public static ConfigEntry<string> OpenKey, SendKey;
 
         // text-to-speech ([TextToSpeech] section, managed with /ttsconfig)
-        public static ConfigEntry<bool> TtsEnabled, TtsHearYourself;
+        public static ConfigEntry<bool> TtsEnabled, TtsHearYourself, TtsAuto;
         public static ConfigEntry<string> TtsVoice;
         public static ConfigEntry<int> TtsRate, TtsVolume, TtsMaxLevel;
         public const int TtsMaxChars = 150;   // hard limit per spoken part — intentionally NOT a config option
@@ -72,6 +73,14 @@ namespace TextChat
                 "Show the character counter (typed / limit) in the chat box. When off, the box uses its full width.");
             MultiLineInput = Bool(cfg, "Layout", "MultiLineInput", true,
                 "Let the chat box grow over several lines as you type (Shift+Enter). When off, the box stays one line: Shift+Enter is blocked, the input doesn't scroll, and the wheel over it does nothing.");
+            OpacityChat = Float(cfg, "Layout", "OpacityChat", 0.5f, 0f, 1f,
+                "Opacity of the dark background behind the chat messages, 0 (fully transparent) to 1 (fully dark). 0.5 is the original look.",
+                "0", "0.25", "0.5", "0.75", "1");
+            OpacityInput = Float(cfg, "Layout", "OpacityInput", 0.92f, 0f, 1f,
+                "Opacity of the input box's background, 0 (fully transparent) to 1 (fully dark). 0.92 is the original look.",
+                "0", "0.5", "0.75", "0.92", "1");
+            Autocorrect = Bool(cfg, "Format", "Autocorrect", false,
+                "Fix common typos, tidy sentence starts and double spaces, and check spelling (bundled word list) in the messages you send. When something changes you get a short line saying what was fixed; other players only ever see the corrected message.");
 
             OpenKey = KeySetting(cfg, "Keys", "OpenKey", "T", "Key that opens the chat box.", "T", "Y", "F2", "Backquote");
             SendKey = KeySetting(cfg, "Keys", "SendKey", "Enter", "Key that sends the message.", "Enter", "NumpadEnter");
@@ -115,6 +124,8 @@ namespace TextChat
             TtsVolume = Int(cfg, "TextToSpeech", "Volume", 100, 0, 100, "How loud the voice is, 0 to 100. 100 = MaxLevel (the voice's full 0-100 range).", "50", "75", "100");
             TtsMaxLevel = Int(cfg, "TextToSpeech", "MaxLevel", 100, 0, 100, "The real volume that 100 stands for, on the voice's 0-100 scale. Lower it to cap how loud 100 gets.", "40", "66", "80", "100");
             TtsHearYourself = Bool(cfg, "TextToSpeech", "HearYourself", true, "Also play the speech on your own speakers.");
+            TtsAuto = Bool(cfg, "TextToSpeech", "AutoTTS", false,
+                "Speak every plain chat message you send automatically, exactly like /tts (commands and /me are never spoken). Off by default.");
             foreach (var si in TtsAll) if (si.Name == "Voice") si.ExamplesFunc = () => new[] { "default" }.Concat(TtsService.Default.VoiceNames);
 
             Target = All;

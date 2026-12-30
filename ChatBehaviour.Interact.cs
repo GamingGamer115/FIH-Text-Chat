@@ -202,8 +202,8 @@ namespace TextChat
                         {
                             // Emote under the cursor: the boundary snaps to a name edge — expanding past it
                             // (reading order) includes the whole name, stopping before it excludes it.
-                            int ia = selAnchorE != null ? entries.IndexOf(selAnchorE) : -1;
-                            int i = entries.IndexOf(e);
+                            int ia = EntryIndex(selAnchorE);
+                            int i = EntryIndex(e);
                             bool past = ia >= 0 && (i > ia || (i == ia && c >= selAnchorC));
                             selFocusC = past ? c + elen - 1 : c;
                         }
@@ -256,6 +256,21 @@ namespace TextChat
 
             var e = best.Shown;
             Vector3 wp = new Vector3(mp.x, mp.y, 0f);
+
+            // The timestamp is its own pickable position: `ch = -1`, before body char 0. The zone is
+            // EXACTLY the stamp's extent — up to the body's left edge (2f margin + measured StampW +
+            // the IconInset gap; icon lines' body starts further right still). Not Max(40f, StampW):
+            // the stamp's layout rect is 40f wide, wider than a small measured stamp, and that zone
+            // swallowed the first body char (the username's first letter became unselectable).
+            // -1 sorts before 0 under ComputeSelection's (entry, char) ordering, so the anchor/focus
+            // comparisons and the emote-snap `past` check keep working unchanged.
+            if (e.Stamp != null && e.Stamp.Length > 0 && vx < LineX + 2f + e.StampW + IconInset)
+            {
+                entry = e;
+                ch = -1;
+                line = best;
+                return true;
+            }
 
             if (e.Seg != null)
             {
@@ -387,7 +402,7 @@ namespace TextChat
             si = sc = ei = ec = 0;
             if (!hasSel || selAnchorE == null || selFocusE == null) return false;
 
-            int ia = entries.IndexOf(selAnchorE), ifo = entries.IndexOf(selFocusE);
+            int ia = EntryIndex(selAnchorE), ifo = EntryIndex(selFocusE);
             if (ia < 0 || ifo < 0) { ClearSelection(); return false; }   // the lines were trimmed away
 
             if (ia < ifo || (ia == ifo && selAnchorC <= selFocusC)) { si = ia; sc = selAnchorC; ei = ifo; ec = selFocusC; }
@@ -429,8 +444,14 @@ namespace TextChat
                 // e.Stamp is the rich string (<color name="...">[hh:mm]</color> , ~30 chars) while the
                 // visible stamp is "[hh:mm] " (8 chars).
                 int stampLen = (e.Stamp != null && e.Stamp.Length > 0) ? GlyphLen(TextRules.StripTags(e.Stamp)) : 0;
-                int a = i == si ? Mathf.Clamp(sc + stampLen, 0, offs.Length - 1) : 0;
-                int b = i == ei ? Mathf.Clamp(ec + stampLen, a, offs.Length - 1) : offs.Length - 1;
+                // ONLY a drag anchored ON the timestamp (sc == -1) includes it: plain index 0 is
+                // the start of the visible stamp text. Starting at the first body char (sc == 0)
+                // copies FROM the first body char — the stamp is its own pickable position, not
+                // part of char 0's selection. ec == -1 (a drag ending on a later line's stamp)
+                // stops before that line's body: stampLen + (-1) = stampLen - 1. Non-start lines
+                // (a == 0) are covered in full and keep the stamp.
+                int a = i == si ? (sc <= -1 ? 0 : Mathf.Clamp(stampLen + sc, 0, offs.Length - 1)) : 0;
+                int b = i == ei ? Mathf.Clamp(stampLen + ec, a, offs.Length - 1) : offs.Length - 1;
 
                 int start = offs[a];
                 int end = b + 1 < offs.Length ? offs[b + 1] : e.Plain.Length;
@@ -466,12 +487,33 @@ namespace TextChat
         [HideFromIl2Cpp]
         private void UpdateSelectionOverlay(PoolLine pl, bool selected, int a, int b)
         {
-            int rects = 0;
+            int slot = 0;   // running slot: stamp + every body range allocate CONTIGUOUS slots -
+                           // ShowSelRect reuses pl.SelRects[k], so two ranges starting at 0 clobber each other
 
             if (selected && pl.Fresh == 0)
             {
                 var e = pl.Shown;
-                if (e != null && e.Seg != null)
+
+                // The timestamp lives in its own child TMP (pl.Ts) and is NOT part of the body ranges
+                // above. a <= -1 means "this line's selection reaches its timestamp": the start line
+                // only when the drag is anchored ON the stamp (sc == -1), and every non-start line
+                // (the caller passes -1 for fully-covered lines) — exactly when SelectedText includes
+                // the stamp in the copy, so highlight and copy agree on every line. a == 0 (start line
+                // at the first body char) EXCLUDES it. The stamp is all-or-nothing, so one whole-area
+                // rect is exact - drawn on the LINE rect (pl.Rt, pivot bottom-left like the Sel child
+                // anchor), sized to the hit zone (up to the body's left edge). NOT per-character over
+                // pl.Ts: Ts is pinned top-left (pivot (0,1)), so its pivot-origin characterInfo coords
+                // would place the rect below the line, where the mask clips it (the 2026-12
+                // no-highlight bug).
+                if (e != null && a <= -1 && e.Stamp != null && e.Stamp.Length > 0)
+                {
+                    ShowSelRect(pl, slot, pl.Rt, 0f, 0f, 2f + e.StampW + IconInset, e.Height);
+                    slot++;
+                }
+
+                // b < 0: the selection ends on this line's stamp — no body part to highlight here
+                // (a is already clamped to 0 inside DrawSelRange, so -1 flows through safely).
+                if (e != null && e.Seg != null && b >= 0)
                 {
                     // Inline layout: one highlight per slot the range overlaps. Text slots take the
                     // usual character-rect pass (parented to their own TMP's rect); emote slots get
@@ -486,37 +528,38 @@ namespace TextChat
                             if (it.Kind == 0)
                             {
                                 var t = pl.SegTexts[it.Ref];
-                                rects += DrawSelRange(pl, t, t.rectTransform, a - gi, Math.Min(b, gi + it.VisLen - 1) - gi);
+                                slot += DrawSelRange(pl, t, t.rectTransform, slot, a - gi, Math.Min(b, gi + it.VisLen - 1) - gi);
                             }
                             else
                             {
                                 var row = e.Seg.Rows[it.Row];
-                                ShowSelRect(pl, rects++, pl.Rt, it.X, e.Height - row.Top - row.H, it.W, row.H);
+                                ShowSelRect(pl, slot++, pl.Rt, it.X, e.Height - row.Top - row.H, it.W, row.H);
                             }
                         }
                         gi += it.VisLen;
                     }
                 }
-                else if (e != null && e.Head != null)
+                else if (e != null && e.Head != null && b >= 0)
                 {
                     int h = e.HeadPlainLen;
-                    if (a < h) rects += DrawSelRange(pl, pl.Text, pl.BodyRt, a, Math.Min(b, h - 1));
-                    if (b >= h) rects += DrawSelRange(pl, pl.TailText, pl.TailRt, Math.Max(a, h) - h, b - h);
+                    if (a < h) slot += DrawSelRange(pl, pl.Text, pl.BodyRt, slot, a, Math.Min(b, h - 1));
+                    if (b >= h) slot += DrawSelRange(pl, pl.TailText, pl.TailRt, slot, Math.Max(a, h) - h, b - h);
                 }
-                else if (e != null)
+                else if (e != null && b >= 0)
                 {
-                    rects += DrawSelRange(pl, pl.Text, pl.BodyRt, a, b);
+                    slot += DrawSelRange(pl, pl.Text, pl.BodyRt, slot, a, b);
                 }
             }
 
-            for (int k = rects; k < pl.SelRects.Count; k++)
+            for (int k = slot; k < pl.SelRects.Count; k++)
                 if (pl.SelRects[k].gameObject.activeSelf) pl.SelRects[k].gameObject.SetActive(false);
         }
 
         // One TMP's share of the highlight: merges consecutive selected characters into one rect per
-        // rendered line, in the TMP's local coords, parented to parentRt. Returns the rects used.
+        // rendered line, in the TMP's local coords, parented to parentRt. Slots start at baseSlot so
+        // concurrent ranges on the same line never share a slot. Returns the slots used.
         [HideFromIl2Cpp]
-        private int DrawSelRange(PoolLine pl, TextMeshProUGUI tmp, RectTransform parentRt, int a, int b)
+        private int DrawSelRange(PoolLine pl, TextMeshProUGUI tmp, RectTransform parentRt, int baseSlot, int a, int b)
         {
             if (tmp == null) return 0;
             var ti = tmp.textInfo;
@@ -526,7 +569,7 @@ namespace TextChat
             a = Mathf.Clamp(a, 0, count - 1);
             b = Mathf.Clamp(b, a, count - 1);
 
-            int rects = 0;
+            int used = 0;
             int line = -1;
             float x0 = 0f, x1 = 0f, asc = 0f, desc = 0f;
             for (int i = a; i <= b + 1; i++)
@@ -537,7 +580,7 @@ namespace TextChat
 
                 if (line >= 0 && (end || ci.lineNumber != line))
                 {
-                    ShowSelRect(pl, rects++, parentRt, x0, desc, Mathf.Max(x1 - x0, 3f), asc - desc);
+                    ShowSelRect(pl, baseSlot + used++, parentRt, x0, desc, Mathf.Max(x1 - x0, 3f), asc - desc);
                     line = -1;
                 }
                 if (end) break;
@@ -551,7 +594,7 @@ namespace TextChat
                     if (ci.descender < desc) desc = ci.descender;
                 }
             }
-            return rects;
+            return used;
         }
 
         [HideFromIl2Cpp]

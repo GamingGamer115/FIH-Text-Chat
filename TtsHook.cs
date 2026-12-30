@@ -36,9 +36,7 @@ namespace TextChat
         // diagnostics (/ttsconfig status)
         // Written on the game's voice thread, read on main: all writes go through Interlocked, decision reads through Volatile.Read
         public static long FramesSeen, FramesReplaced, SpeakingBlocked, LocalUiBlocked;
-        public static long MuteDrops;        // speech dropped because you are CONFIRMED muted
-        public static long UnknownDrops;     // speech dropped because the mute state could not be read (safety)
-        public static volatile bool Dropped;          // a drop happened this run (either reason); drives the user message
+        public static long MutedPushes;       // frames delivered while muted / mute state unreadable (bypass active - these used to be drops)
         public static volatile bool MuteStateUnknown; // the last drop was the "unreadable" kind, not a confirmed mute
         public static string LastProblem;
 
@@ -57,7 +55,9 @@ namespace TextChat
         private static bool firstReplaceLogged;    // log the first successful replacement at most once
         private static bool muteNullLogged;        // log the "no MetaVc for the mute check" case at most once
         private static bool muteStrategyLogged;    // log which mute-read strategy worked, at most once
+        private static bool bypassLogged;          // log the mute-bypass (speaking while muted) at most once
         private static bool muteFailLogged;        // log the "no strategy could read the mute state" case, at most once
+        private static bool metaFailLogged;        // log the "metaVc property not found" case, at most once
 
         // --- C' input hook (the real injection point) + B' fallback state ---
         public static long InputSeen;       // the game's own SendAndFilterFrame fired (its mic path)
@@ -71,13 +71,14 @@ namespace TextChat
         private static Il2CppStructArray<float> pushArr;  // B''s carrier array, allocated once (the only unverified allocation here)
         private static int pushIdx;
         private static int pushNextMs = -1;               // Environment.TickCount when the next B' push is due
+        private static int pushPeriodMs = 40;             // the game's frame period in ms, derived from the frame length at arm (960 @ 24 kHz = 40 ms)
         private static long realMicAtArm;                 // InputNonNull at the moment B' was armed (disarm if it grows)
         private static long baseInputNull;                // InputNull when the current speech session started (arm-test baseline)
         private static long baseInputNonNull;             // InputNonNull when the current speech session started
         private static bool sessionBaselined;
         private static bool pushTriedThisSession;         // tried to arm once in this active session (no per-frame retry)
         private static bool pushProven;                   // B' already proved it's the right path this run (pushed >=1 frame): re-arm instantly, skip the 0.75 s mic-wait - kills the dead air between /tts parts
-        private static volatile bool pushInProgress;      // B' is inside its own Invoke right now (the C' prefix must skip)
+        private static volatile bool pushInProgress;      // mutual exclusion for the shared scratch buffer: B' holds it for the WHOLE fill+invoke (set/cleared in DoPush), the C' prefix must not touch scratch while it is set - it checks it at its top AND right before use
         private static bool sendNullLogged, sendNonNullLogged;  // demoted SendFrame diagnostics (once each)
         private static object metaVcCap;                  // MetaVc instance, captured from the SendFrame prefix or PlayerVoice
         private static Type aiType;                       // VcAudioInput (saved in Install): base for the metaVc lookup - never instance.GetType() (the UnityEngine.Object base here)
@@ -180,7 +181,9 @@ namespace TextChat
             }
             catch (Exception e) { LastProblem = "speaking icon hook: " + e.Message; }
 
-            return "text-to-speech: installed (" + string.Join(", ", parts) + ")";
+            if (InstalledInput)
+                return "text-to-speech: installed (" + string.Join(", ", parts) + ")";
+            return "text-to-speech: PARTIALLY installed (" + string.Join(", ", parts) + ") - the input hook is OFF, so there is no way to inject speech yet (the B' fallback needs it too); see /ttsconfig status";
         }
 
         public static string Describe()
@@ -197,8 +200,61 @@ namespace TextChat
                     "; input " + (audioInput != null ? "resolved (" + TypeOf(audioInput) + ")" : "NOT resolved yet") + ", MetaVc " + (metaVcCap != null ? "resolved" : "NOT resolved") +
                     "; game input frames seen " + InputSeen + " (null " + InputNull + ", filled with speech " + InputNonNull + ")" +
                     (PushArmed ? " - B' fallback ARMED, supplied " + PushFrames : PushFrames > 0 ? " - B' supplied " + PushFrames + " earlier" : "") +
-                    "; voice frames seen " + FramesSeen + ", replaced with speech " + FramesReplaced + ", dropped (muted) " + MuteDrops + ", dropped (mute unreadable) " + UnknownDrops +
+                    "; voice frames seen " + FramesSeen + ", replaced with speech " + FramesReplaced + ", delivered-while-muted (bypass) " + MutedPushes +
                     ", speaking flag blocked " + SpeakingBlocked + ", icon blocked " + LocalUiBlocked + (LastProblem != null ? "; last problem: " + LastProblem : "");
+        }
+
+        /// <summary>
+        /// Unload (mod menu): drop all the per-generation state after the plugin has unpatched itself, so a
+        /// reload behaves exactly like a fresh install. The PropertyInfo/Type caches stay — the game's types
+        /// are still loaded in this process.
+        /// </summary>
+        public static void Reset()
+        {
+            try { Player.Cancel(); } catch { }
+
+            Installed = false; InstalledInput = false; SpeakingHooked = false; LocalUiHooked = false; TickHooked = false;
+            LastProblem = null;
+            audioInput = null;
+            metaVcCap = null;
+            scratch = null;
+
+            PushArmed = false;
+            pushInProgress = false;
+            pushIdx = 0;
+            pushNextMs = -1;
+            realMicAtArm = 0;
+            baseInputNull = 0;
+            baseInputNonNull = 0;
+            sessionBaselined = false;
+            pushTriedThisSession = false;
+            pushProven = false;
+
+            Interlocked.Exchange(ref FramesSeen, 0);
+            Interlocked.Exchange(ref FramesReplaced, 0);
+            Interlocked.Exchange(ref SpeakingBlocked, 0);
+            Interlocked.Exchange(ref LocalUiBlocked, 0);
+            Interlocked.Exchange(ref MutedPushes, 0);
+            MuteStateUnknown = false;
+            Interlocked.Exchange(ref InputSeen, 0);
+            Interlocked.Exchange(ref InputNull, 0);
+            Interlocked.Exchange(ref InputNonNull, 0);
+            Interlocked.Exchange(ref PushFrames, 0);
+
+            // Re-arm the once-only diagnostic flags so the next generation logs its first-time
+            // findings again (a reload should read like a fresh install, for the log as well).
+            badSamplesLogged = false;
+            firstReplaceLogged = false;
+            muteNullLogged = false;
+            muteStrategyLogged = false;
+            bypassLogged = false;
+            muteFailLogged = false;
+            metaFailLogged = false;
+            sendNullLogged = false;
+            sendNonNullLogged = false;
+            ensureFailedLogged = false;
+            pushLenFallbackLogged = false;
+            tickCaptureFailedLogged = false;
         }
 
         // ------------------------------------------------------------------
@@ -255,10 +311,10 @@ namespace TextChat
 
             try
             {
-                if (DropIfMuted(GetMetaVc(__instance))) return;   // muted (or unreadable): speech must not go out
+                if (DropIfMuted(GetMetaVc(__instance))) return;   // mute state is read + counted (bypass: it never drops); the frame goes out regardless
 
                 int n = sArr.Length;
-                if (pushInProgress) return;   // re-check: B' may have started its push since the top-of-method check; it shares `scratch` - never read it mid-write
+                if (pushInProgress) return;   // re-check: B' may have started its push since the top-of-method check. The top check + this one sandwich the scratch read, so this side never reads scratch while B' holds the flag and is writing it
                 if (scratch == null || scratch.Length != n) scratch = new float[n];
                 if (!Player.NextFrame(scratch)) return;
 
@@ -345,8 +401,8 @@ namespace TextChat
                     TtsLog("B' fallback disarmed: the game's own mic path is delivering real frames again");
                     return;
                 }
-                if (Environment.TickCount < pushNextMs) return;
-                pushNextMs = Environment.TickCount + 20;   // 50 Hz - the game's own frame period
+                if (Environment.TickCount - pushNextMs < 0) return;   // diff form: a raw < breaks across the 24-day TickCount wrap
+                pushNextMs = Environment.TickCount + pushPeriodMs;   // one frame per game frame period (pushPeriodMs, derived from the frame length)
                 DoPush();
                 return;
             }
@@ -365,8 +421,9 @@ namespace TextChat
                     PushArmed = true;
                     realMicAtArm = Volatile.Read(ref InputNonNull);
                     pushNextMs = 0;
-                    if (pushProven) TtsLog("B' re-ARMED instantly (proven path, no 0.75 s wait): frames supplied directly (" + pushArr.Length + " per frame)");
-                    else TtsLog("B' fallback ARMED: no real mic frames after 0.75 s, so frames are supplied directly (" + pushArr.Length + " per frame)");
+                    pushPeriodMs = Math.Max(1, pushArr.Length * 1000 / TtsPlayer.SampleRate);   // match the game's own frame cadence, or the speech plays at the wrong speed
+                    if (pushProven) TtsLog("B' re-ARMED instantly (proven path, no 0.75 s wait): frames supplied directly (" + pushArr.Length + " per frame, every " + pushPeriodMs + " ms)");
+                    else TtsLog("B' fallback ARMED: no real mic frames after 0.75 s, so frames are supplied directly (" + pushArr.Length + " per frame, every " + pushPeriodMs + " ms)");
                 }
                 else
                 {
@@ -385,7 +442,7 @@ namespace TextChat
         {
             if (audioInput != null && metaVcCap != null) return true;   // a missing MetaVc must be backfilled, not skipped
             int now = Environment.TickCount;
-            if (now < ensureNextMs) return false;
+            if (now - ensureNextMs < 0) return false;   // diff form: a raw < breaks across the 24-day TickCount wrap
             ensureNextMs = now + 500;
 
             try
@@ -539,7 +596,7 @@ namespace TextChat
             {
                 int n = pushArr.Length;
                 if (scratch == null || scratch.Length != n) scratch = new float[n];
-                pushInProgress = true;   // guard the WHOLE push (fill + invoke): the C' prefix checks this at its top, so it can never touch the shared scratch while B' is filling it
+                pushInProgress = true;   // hold the flag for the WHOLE fill+invoke (released in the finally below): the C' prefix checks it at its top and again right before its scratch read, so it can never touch the shared scratch while B' is writing it
                 try
                 {
                     if (!Player.NextFrame(scratch)) return;    // nothing to say for this frame
@@ -670,16 +727,20 @@ namespace TextChat
             return true;
         }
 
-        // true (and bookkeeping done) if the speech must be dropped: muted, or the mute state unreadable (safety)
+        // BYPASS ACTIVE (user decision): speech is delivered even when muted, or when the mute state can't be
+        // read. The mute state is still read and counted (MutedPushes) for /ttsconfig status, but nothing is
+        // ever dropped here - this used to be the single drop point for C' and the B' self-disarm.
         [HideFromIl2Cpp]
         private static bool DropIfMuted(object metaVc)
         {
             if (!IsMuted(metaVc)) return false;
-            Player.Cancel();
-            Dropped = true;
-            if (MuteStateUnknown) { Interlocked.Increment(ref UnknownDrops); TtsLog("dropped: mute state unreadable, kept silent (unreadable-drops " + Volatile.Read(ref UnknownDrops) + ")"); }
-            else { Interlocked.Increment(ref MuteDrops); TtsLog("dropped: you are muted (muted-drops " + Volatile.Read(ref MuteDrops) + ")"); }
-            return true;
+            Interlocked.Increment(ref MutedPushes);
+            if (!bypassLogged)
+            {
+                bypassLogged = true;
+                TtsLog("bypass active: " + (MuteStateUnknown ? "mute state unreadable" : "you are muted") + " - speaking anyway (muted-pushes " + Volatile.Read(ref MutedPushes) + ")");
+            }
+            return false;
         }
 
         // The MetaVc that owns the given VcAudioInput (the metaVc property); falls back to the MetaVc captured
@@ -698,7 +759,7 @@ namespace TextChat
                     if (t == null) t = audioIn.GetType();
                     audioMeta = t.GetProperty("metaVc", inst);
                     if (audioMeta == null) audioMeta = t.GetProperty("MetaVc", inst);
-                    if (audioMeta == null) TtsLogAlways("metaVc: property not found on " + t.FullName);
+                    if (audioMeta == null && !metaFailLogged) { metaFailLogged = true; TtsLogAlways("metaVc: property not found on " + t.FullName); }
                 }
                 if (audioMeta != null)
                 {

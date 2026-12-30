@@ -132,15 +132,20 @@ namespace TextChat
             return true;
         }
 
-        // "/streamlink YouTubeApiKey <key>" carries a secret: it must not be kept in the Up-arrow history.
+        // A /command that carries a secret setting's value must not be kept in the Up-arrow history.
         public static bool IsSecretCommand(string line, ICommandContext ctx)
         {
             string name, rest;
-            if (!TryParse(line, out name, out rest) || name != "streamlink") return false;
+            if (!TryParse(line, out name, out rest)) return false;
             var toks = rest.Split((char[])null, StringSplitOptions.RemoveEmptyEntries);
             if (toks.Length < 2) return false;
-            var s = FindSetting(ctx.StreamSettings, toks[0]);
-            return s != null && s.Secret;
+            // The secret setting may live in any of the three lists (config / streamlink / ttsconfig).
+            foreach (var list in new[] { ctx.StreamSettings, ctx.Settings, ctx.TtsSettings })
+            {
+                var s = FindSetting(list, toks[0]);
+                if (s != null && s.Secret) return true;
+            }
+            return false;
         }
 
         // ------------------------------------------------------------------

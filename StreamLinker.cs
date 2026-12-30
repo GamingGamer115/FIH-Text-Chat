@@ -104,7 +104,17 @@ namespace TextChat
 
         // ------------------------------------------------------------------
 
-        private void Report(StreamEvent e) => queue.Enqueue(e);
+        // Backstop for a pathological flood (consumer paused, burst replay, ...): the queue may
+        // briefly exceed this, but not grow without bound. Oldest drops first - in a chat feed
+        // the newest events are the valuable ones.
+        private const int QueueCap = 500;
+
+        private void Report(StreamEvent e)
+        {
+            queue.Enqueue(e);
+            StreamEvent drop;
+            while (queue.Count > QueueCap && queue.TryDequeue(out drop)) { }
+        }
 
         // for tests
         internal void Inject(StreamEvent e) => queue.Enqueue(e);
@@ -161,7 +171,9 @@ namespace TextChat
             int handled = 0;
 
             StreamEvent e;
-            while (handled < 60 && queue.TryDequeue(out e))
+            // `running`: after Stop() a worker may still enqueue (its Task is cancelled, not dead) -
+            // dequeue those strays and drop them instead of delivering to a UI that is no longer listening.
+            while (handled < 60 && running && queue.TryDequeue(out e))
             {
                 handled++;
 

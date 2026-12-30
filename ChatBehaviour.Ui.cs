@@ -123,6 +123,17 @@ namespace TextChat
         }
 
         private readonly List<Entry> entries = new List<Entry>();
+        // Parallel index map so selection lookups (drag, copy) are O(1) instead of an O(n) entries.IndexOf scan.
+        // Keep it in sync at EVERY mutation of `entries` (AddEntry, TrimHistory, the two Clears).
+        private readonly Dictionary<Entry, int> entryIdx = new Dictionary<Entry, int>();
+
+        [HideFromIl2Cpp]
+        private int EntryIndex(Entry e)
+        {
+            if (e == null) return -1;
+            return entryIdx.TryGetValue(e, out int i) ? i : -1;
+        }
+
         private readonly List<PoolLine> pool = new List<PoolLine>();
 
         private GameObject root;
@@ -131,6 +142,7 @@ namespace TextChat
         private RectTransform maskRt;
         private Image bgImg;
         private RectTransform bgRt;
+        private Image barImg;
         private GameObject trackGo;
         private Image handleImg;
         private RectTransform handleRt;
@@ -336,7 +348,7 @@ namespace TextChat
             {
                 float p1 = measure.GetPreferredValues("a", 10000f, 0f).y;
                 float p2 = measure.GetPreferredValues("a\nb", 10000f, 0f).y;
-                float p = p2 - p1;
+                float p = p2 - p1;   // line pitch of the built-in font
                 if (p > 16f && p < 48f) InputPitch = p;
                 LogOnceMsg("Pitch", "1line=" + p1.ToString("F2") + " 2lines=" + p2.ToString("F2")
                     + " pitch=" + InputPitch.ToString("F2")
@@ -923,7 +935,9 @@ namespace TextChat
                     }
 
                     bool lineSel = selValid && i >= si && i <= ei;
-                    UpdateSelectionOverlay(pl, lineSel, i == si ? sc : 0, i == ei ? ec : int.MaxValue);
+                    // a: -1 for fully-covered lines = "selection reaches the line start" (stamp
+                    // included); a raw 0 would mean "starts at body char 0" (stamp excluded).
+                    UpdateSelectionOverlay(pl, lineSel, i == si ? sc : -1, i == ei ? ec : int.MaxValue);
                     if (pl.Fresh > 0) pl.Fresh--;
 
                     if (a > maxAlpha) maxAlpha = a;
@@ -941,11 +955,12 @@ namespace TextChat
 
             // background
             float bgH, bgA;
-            if (typing) { bgH = ViewportH; bgA = 0.75f; }
-            else if (used > 0) { bgH = Mathf.Min(ViewportH, shownTop + EdgePad); bgA = 0.5f * maxAlpha; }
+            if (typing) { bgH = ViewportH; bgA = Settings.OpacityChat.Value; }
+            else if (used > 0) { bgH = Mathf.Min(ViewportH, shownTop + EdgePad); bgA = Settings.OpacityChat.Value * maxAlpha; }
             else { bgH = 0f; bgA = 0f; }
             bgRt.sizeDelta = new Vector2(PanelWidth, bgH);
             bgImg.color = new Color(0.04f, 0.04f, 0.06f, bgA);
+            barImg.color = new Color(0.08f, 0.08f, 0.11f, Settings.OpacityInput.Value);
 
             // scroll bar
             bool showBar = typing && lastMaxScroll > 0.5f;
@@ -1423,7 +1438,12 @@ namespace TextChat
         [HideFromIl2Cpp]
         private void HideSelRects()
         {
-            for (int i = 0; i < selRects.Count; i++) selRects[i].gameObject.SetActive(false);
+            for (int i = 0; i < selRects.Count; i++)
+            {
+                var r = selRects[i];
+                if (r == null || r.gameObject == null) continue;   // orphaned by a rebuild — skip, don't NRE
+                r.gameObject.SetActive(false);
+            }
         }
 
         [HideFromIl2Cpp]
@@ -2234,7 +2254,7 @@ namespace TextChat
             bar.anchoredPosition = Vector2.zero;
             bar.sizeDelta = new Vector2(PanelWidth, curBarH);
 
-            var barImg = bar.gameObject.AddComponent<Image>();
+            barImg = bar.gameObject.AddComponent<Image>();
             barImg.sprite = roundedSprite;
             barImg.type = Image.Type.Sliced;
             barImg.color = new Color(0.08f, 0.08f, 0.11f, 0.92f);
@@ -2607,3 +2627,4 @@ namespace TextChat
         }
     }
 }
+

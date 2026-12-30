@@ -26,6 +26,8 @@ namespace TextChat
         private static readonly List<string> StemsC = new List<string>();           // same, stretched-letters form (only stems without doubled letters)
         private static readonly List<string> Anywhere = new List<string>();         // non-Latin scripts, plain substring
 
+        // Exact-match whitelist: protects exactly the listed words (after fold/leet). No suffix
+        // or wildcard expansion - if a related spelling needs protection, list it explicitly.
         private static readonly HashSet<string> Safe = new HashSet<string>
         {
             "scunthorpe", "shiitake", "shitake", "cocktail", "peacock", "hancock", "dickens", "assassin",
@@ -330,9 +332,11 @@ namespace TextChat
 
         // '#' acts as a single-character wildcard (f#ck -> f?ck still matches): the word is one
         // IsWordChar run, so without this the normal exact/stem checks never see it.
+        // The Safe whitelist never applies here: Safe entries contain no '#', and a candidate
+        // reaches this function only when it does, so it can never be a whitelisted word.
         private static bool WildcardBad(string norm)
         {
-            if (norm.IndexOf('#') < 0 || Safe.Contains(norm)) return false;
+            if (norm.IndexOf('#') < 0) return false;
             if (WildcardMatchesAny(norm, Words)) return true;
             foreach (var suf in Suffixes)
             {

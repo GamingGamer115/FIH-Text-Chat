@@ -1,5 +1,6 @@
-$src = "C:\Users\jayde_ek2biml\Downloads\Flipping Is Hard stuff\My FIH Mods\Textchat\bin\Release\net6.0\TextChat.dll"
-$dst = "C:\Program Files (x86)\Steam\steamapps\common\Flipping is Hard\BepInEx\plugins\TextChat\TextChat.dll"
+# EDIT BOTH: your build output and the game's plugins folder
+$src = "C:\Path\To\Textchat\bin\Release\net6.0\TextChat.dll"
+$dst = "C:\Path\To\Flipping is Hard\BepInEx\plugins\TextChat\TextChat.dll"
 $si = Get-Item $src
 $di = Get-Item $dst
 "src: {0}  {1} bytes  {2}" -f $si.LastWriteTime, $si.Length, $si.FullName

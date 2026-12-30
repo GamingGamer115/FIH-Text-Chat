@@ -26,6 +26,18 @@ namespace TextChat
         private const int TtsBusyCap = 8;             // refuse a new /tts when this much speech is still in flight
         private const float TtsCooldownSecs = 3f;     // fixed wait between /tts uses (not user-configurable)
         private bool ttsVoicesLogged;                 // log the installed voice list once, at startup
+        // Auto-TTS (/ttsconfig AutoTTS): speaks plain messages you send, silently - no local line.
+        // A busy speech queue drops the message (droppedAuto); a missing voice or engine problem is logged once.
+        private long droppedAuto;
+        private readonly HashSet<int> autoTtsIds = new HashSet<int>();   // ids queued by auto-TTS, so their synth errors stay silent
+        private bool ttsAutoVoiceLogged;
+        private bool ttsAutoProblemLogged;
+        // Cooldown between auto-TTS messages: same window as the SEND cooldown (SendCooldown), so at most
+        // one spoken message per send. NOT user-configurable; the explicit /tts cooldown above is a
+        // separate timer. A message that arrives inside the window is dropped silently.
+        private const float TtsAutoCooldownSecs = SendCooldown;
+        private float ttsAutoNextAllowed;
+        private long droppedAutoCooldown;
 
         // =====================================================================
         //  per frame
@@ -63,7 +75,13 @@ namespace TextChat
             TtsResult r;
             while (TtsService.Default.TryTake(out r))
             {
-                if (r.Error != null) { AddLocal(LocalKind.Error, "TTS: " + r.Error); Dbg("TTS synth error: " + r.Error); continue; }
+                bool isAuto = autoTtsIds.Remove(r.Id);
+                if (r.Error != null)
+                {
+                    Dbg("TTS synth error: " + r.Error + (isAuto ? " (auto-tts, suppressed)" : ""));
+                    if (!isAuto) AddLocal(LocalKind.Error, "TTS: " + r.Error);
+                    continue;
+                }
                 TtsHook.Player.Enqueue(r.Samples);
                 Dbg("TTS enqueued " + r.Samples.Length + " samples (" + (r.Samples.Length / (float)TtsPlayer.SampleRate).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "s of speech)");
                 if (Settings.TtsHearYourself.Value)
@@ -89,21 +107,11 @@ namespace TextChat
                 {
                     TtsHook.Player.Cancel();
                     try { Plugin.Instance.Log.LogWarning("[TextChat] TTS watchdog fired: " + TtsHook.Describe()); } catch { }
-                    Dbg("TTS watchdog fired: speech was active but 0 frames were replaced (seen " + TtsHook.FramesSeen + ", replaced " + TtsHook.FramesReplaced + ", dropped-muted " + TtsHook.MuteDrops + ")");
+                    Dbg("TTS watchdog fired: speech was active but 0 frames were replaced (seen " + TtsHook.FramesSeen + ", replaced " + TtsHook.FramesReplaced + ", bypass-delivered " + TtsHook.MutedPushes + ")");
                     AddLocal(LocalKind.Error, "TTS: nobody heard that - the speech couldn't get into the voice stream." +
                         (TtsHook.LastProblem != null ? " Last problem: " + TtsHook.LastProblem + "." : "") +
                         " /ttsconfig status shows the full state.");
                 }
-            }
-
-            if (TtsHook.Dropped)
-            {
-                TtsHook.Dropped = false;
-                TtsService.Default.CancelAll();
-                try { Plugin.Instance.Log.LogWarning("[TextChat] TTS dropped: " + TtsHook.Describe()); } catch { }
-                Dbg("TTS dropped" + (TtsHook.MuteStateUnknown ? " (mute state was unreadable - kept silent to be safe)" : " (you are muted)") + "; drops so far: muted " + TtsHook.MuteDrops + ", unreadable " + TtsHook.UnknownDrops);
-                if (TtsHook.MuteStateUnknown) AddLocal(LocalKind.Error, "TTS: I couldn't read your mute state, so I kept it silent to be safe. /ttsconfig status has details.");
-                else AddLocal(LocalKind.Info, "TTS: you're muted, so nobody heard that. Unmute and try again.");
             }
 
             ttsWasActive = TtsHook.Player.Active;
@@ -124,54 +132,106 @@ namespace TextChat
                 return;
             }
 
-            if (string.IsNullOrEmpty(Settings.TtsVoice.Value))
-            {
-                AddLocal(LocalKind.Error, "TTS: no voice is selected. Pick one with /ttsconfig Voice <name> (run /ttsconfig voices to see the options).");
-                return;
-            }
-
-            if (!TtsHook.InstalledInput) { AddLocal(LocalKind.Error, "TTS can't reach the game's voice chat. /ttsconfig status shows why."); return; }
-
-            // Resolve the local voice input now (best effort) so the fallback can arm as soon as needed.
-            // A failure is not fatal here - it is reported by the watchdog if it matters.
-            TtsHook.EnsureInput();
-
-            var svc = TtsService.Default;
-            svc.Start();
-            if (svc.Problem != null) { AddLocal(LocalKind.Error, "TTS isn't available: " + svc.Problem + "."); return; }
-
             float now = Time.unscaledTime;
             if (now < ttsNextAllowed)
             {
                 AddLocal(LocalKind.Error, "Wait " + (ttsNextAllowed - now).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "s before using /tts again.");
                 return;
             }
-            if (svc.Outstanding + TtsHook.Player.Pending >= TtsBusyCap) { AddLocal(LocalKind.Error, "TTS is still busy with your earlier sentences."); return; }
+
+            QueueSpeech(rest, false);
+        }
+
+        // Shared core behind /tts and auto-TTS. Prepares, splits and enqueues `raw` as speakable parts and
+        // returns how many parts were queued (0 = nothing). auto=false (an explicit /tts) keeps the usual
+        // local feedback and the 3s /tts cooldown; auto=true is silent: the 3s auto-TTS cooldown and a busy
+        // queue drop the message (droppedAutoCooldown / droppedAuto), and a missing voice or engine problem
+        // is logged once instead of spammed on every single message.
+        [HideFromIl2Cpp]
+        private int QueueSpeech(string raw, bool auto)
+        {
+            // Resolve the local voice input now (best effort - idempotent and throttled) so the fallback can
+            // arm as soon as needed. A failure is not fatal here - it is reported by the watchdog if it matters.
+            TtsHook.EnsureInput();
+            if (!TtsHook.InstalledInput)
+            {
+                if (!auto) AddLocal(LocalKind.Error, "TTS can't reach the game's voice chat. /ttsconfig status shows why.");
+                return 0;
+            }
+
+            // Anti-spam: at most one spoken message per send-cooldown window on the AUTO path
+            // (TtsAutoCooldownSecs == SendCooldown). Checked before the busy cap so a cooldown skip
+            // is not miscounted as a busy drop. Explicit /tts is unaffected (its own timer).
+            if (auto)
+            {
+                float now = Time.unscaledTime;
+                if (now < ttsAutoNextAllowed)
+                {
+                    droppedAutoCooldown++;
+                    Dbg("auto-tts skipped (cooldown); skips so far " + droppedAutoCooldown);
+                    return 0;
+                }
+            }
+
+            var svc = TtsService.Default;
+            svc.Start();
+
+            if (svc.Outstanding + TtsHook.Player.Pending >= TtsBusyCap)
+            {
+                if (auto) { droppedAuto++; Dbg("auto-tts dropped: speech queue busy (outstanding=" + svc.Outstanding + ", pending=" + TtsHook.Player.Pending + "); drops so far " + droppedAuto); }
+                else AddLocal(LocalKind.Error, "TTS is still busy with your earlier sentences.");
+                return 0;
+            }
+
+            if (string.IsNullOrEmpty(Settings.TtsVoice.Value))
+            {
+                if (auto) { if (!ttsAutoVoiceLogged) { ttsAutoVoiceLogged = true; try { Plugin.Instance.Log.LogWarning("[TextChat] Auto-TTS: no voice is selected, so your messages won't be spoken. Pick one with /ttsconfig Voice <name>."); } catch { } } }
+                else AddLocal(LocalKind.Error, "TTS: no voice is selected. Pick one with /ttsconfig Voice <name> (run /ttsconfig voices to see the options).");
+                return 0;
+            }
 
             // Clean ONCE at the TOTAL cap so the whole text survives, then split into speakable parts.
             // Each part is <= TtsMaxChars (the SAPI engine's comfortable per-sentence size); the total is
             // bounded by TtsPartsPerCommand * TtsMaxChars, so nothing is silently dropped within that limit.
             int totalCap = Settings.TtsMaxChars * TtsPartsPerCommand;
-            string text = TtsText.Prepare(rest, totalCap, Settings.FilterProfanity.Value);
-            if (text.Length == 0) { AddLocal(LocalKind.Error, "There's nothing to say after cleaning that text."); return; }
+            string text = TtsText.Prepare(raw, totalCap, Settings.FilterProfanity.Value);
+            if (text.Length == 0)
+            {
+                if (!auto) AddLocal(LocalKind.Error, "There's nothing to say after cleaning that text.");
+                return 0;
+            }
 
-            var parts = TtsText.Split(text, Settings.TtsMaxChars);
             // Volume 100 stands for MaxLevel (the voice's real 0-100 level), so the effective level
             // scales with it: volume 50 -> half of MaxLevel. Both sliders are 0-100, so the result is
             // always within the voice's 0-100 range (the synth clamps to 0-100 anyway).
             int vol = (int)Math.Round(Settings.TtsVolume.Value * Settings.TtsMaxLevel.Value / 100f);
             var ids = new List<int>();
-            foreach (var part in parts)
+            foreach (var part in TtsText.Split(text, Settings.TtsMaxChars))
             {
                 int id = svc.Request(part, Settings.TtsVoice.Value, Settings.TtsRate.Value, vol);
-                if (id < 0) { AddLocal(LocalKind.Error, "TTS isn't available: " + (svc.Problem ?? "unknown problem") + "."); return; }
+                if (id < 0)
+                {
+                    if (auto) { if (!ttsAutoProblemLogged) { ttsAutoProblemLogged = true; try { Plugin.Instance.Log.LogWarning("[TextChat] Auto-TTS: speech is unavailable - " + (svc.Problem ?? "busy or unavailable") + "."); } catch { } } }
+                    else AddLocal(LocalKind.Error, "TTS isn't available: " + (svc.Problem ?? "busy or unavailable") + ".");
+                    return 0;
+                }
                 ids.Add(id);
+                if (auto) autoTtsIds.Add(id);
             }
 
-            ttsNextAllowed = now + TtsCooldownSecs;
-            string preview = text.Length > 160 ? text.Substring(0, 157) + "..." : text;
-            Dbg("/tts accepted " + ids.Count + " part(s), first id=" + ids[0] + ", total chars=" + text.Length + ", voice=" + (string.IsNullOrEmpty(Settings.TtsVoice.Value) ? "default" : Settings.TtsVoice.Value) + " rate=" + Settings.TtsRate.Value + " vol=" + vol + " (slider=" + Settings.TtsVolume.Value + " maxlevel=" + Settings.TtsMaxLevel.Value + ")");
-            AddLocal(LocalKind.Info, "TTS: " + (ids.Count > 1 ? ids.Count + " parts - " : "") + preview);   // only you see this line
+            if (auto)
+            {
+                ttsAutoNextAllowed = Time.unscaledTime + TtsAutoCooldownSecs;
+                Dbg("auto-tts accepted " + ids.Count + " part(s), first id=" + ids[0] + ", total chars=" + text.Length);
+            }
+            else
+            {
+                ttsNextAllowed = Time.unscaledTime + TtsCooldownSecs;
+                string preview = text.Length > 160 ? text.Substring(0, 157) + "..." : text;
+                Dbg("/tts accepted " + ids.Count + " part(s), first id=" + ids[0] + ", total chars=" + text.Length + ", voice=" + (string.IsNullOrEmpty(Settings.TtsVoice.Value) ? "default" : Settings.TtsVoice.Value) + " rate=" + Settings.TtsRate.Value + " vol=" + vol + " (slider=" + Settings.TtsVolume.Value + " maxlevel=" + Settings.TtsMaxLevel.Value + ")");
+                AddLocal(LocalKind.Info, "TTS: " + (ids.Count > 1 ? ids.Count + " parts - " : "") + preview);   // only you see this line
+            }
+            return ids.Count;
         }
 
         [HideFromIl2Cpp]
@@ -218,6 +278,13 @@ namespace TextChat
             svc.Start();
 
             AddLocal(LocalKind.Info, "Text-to-speech is " + (Settings.TtsEnabled.Value ? "ON" : "OFF") + ".");
+            // Surface the logged-once auto-TTS blockers (voice missing / engine problem) while the
+            // problem is STILL current, so they don't die with the single warning log line.
+            if (Settings.TtsAuto.Value && ttsAutoVoiceLogged && string.IsNullOrEmpty(Settings.TtsVoice.Value))
+                AddLocal(LocalKind.Info, "  Auto-TTS blocker: no voice is selected - pick one with /ttsconfig Voice <name>.");
+            if (Settings.TtsAuto.Value && ttsAutoProblemLogged && svc.Problem != null)
+                AddLocal(LocalKind.Info, "  Auto-TTS blocker: speech is unavailable - " + svc.Problem + ".");
+            AddLocal(LocalKind.Info, "  AutoTTS: " + (Settings.TtsAuto.Value ? "ON" : "OFF") + (Settings.TtsAuto.Value && droppedAutoCooldown > 0 ? " (" + droppedAutoCooldown + " message(s) skipped by the send cooldown)" : "") + (Settings.TtsAuto.Value && droppedAuto > 0 ? " (" + droppedAuto + " message(s) skipped while busy)" : "") + (Settings.TtsAuto.Value && !Settings.TtsEnabled.Value ? " (has no effect while TTS is OFF)" : "") + ".");
             AddLocal(LocalKind.Info, "  Speech engine: " + (svc.Problem != null ? "not available (" + svc.Problem + ")"
                                                          : svc.Ready ? "ready, " + svc.VoiceNames.Count + " voice(s)" : "starting..."));
             AddLocal(LocalKind.Info, "  TTS voice: " + (string.IsNullOrEmpty(Settings.TtsVoice.Value) ? "none selected - pick one with /ttsconfig Voice <name> (/ttsconfig voices lists them)" : Settings.TtsVoice.Value));

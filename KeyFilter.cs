@@ -41,6 +41,14 @@ namespace TextChat
 
         public int Count => latched.Count;
 
+        /// <summary>Drop every latch (the plugin calls this on unload; the new load starts clean).</summary>
+        public void Clear()
+        {
+            latched.Clear();
+            releasedAt.Clear();
+            touched.Clear();
+        }
+
         // "Is it held?"  (GetKey / isPressed)
         public bool Held(long key, bool real, bool blocking, int frame)
         {

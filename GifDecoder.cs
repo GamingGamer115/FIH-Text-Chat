@@ -124,6 +124,16 @@ namespace TextChat
                 p += n;
             }
 
+            // GIF background colour (the screen descriptor's packed byte carries the index): disposal 2
+            // restores a sub-rect to THIS, not to transparent, per the spec.
+            bool haveBg = (gif[10] & 0x10) != 0 && gct != null && gif[11] * 3 + 2 < gct.Length;
+            byte bgR = 0, bgG = 0, bgB = 0;
+            if (haveBg)
+            {
+                int bi = gif[11] * 3;
+                bgR = gct[bi]; bgG = gct[bi + 1]; bgB = gct[bi + 2];
+            }
+
             // Canvas: raw RGBA, row 0 = bottom (the blob contract). Snapshots only exist while a
             // disposal-3 frame needs them.
             byte[] canvas = new byte[canvasPx * 4];
@@ -211,17 +221,21 @@ namespace TextChat
                     frames.Add(frame);
                     frameDelays.Add(delay);
 
-                    if (disp == 2) // clear the sub-rectangle to transparent
+                    if (disp == 2) // restore the sub-rectangle to the GIF background colour (transparent fallback when the GIF has none)
                     {
+                        byte fr = haveBg ? bgR : (byte)0;
+                        byte fg = haveBg ? bgG : (byte)0;
+                        byte fb = haveBg ? bgB : (byte)0;
+                        byte fa = haveBg ? (byte)255 : (byte)0;
                         for (int k = 0; k < h; k++)
                         {
                             int dst = (baseRow + k) * canvasStride + left * 4;
                             for (int x = 0; x < w; x++)
                             {
-                                canvas[dst + x * 4] = 0;
-                                canvas[dst + x * 4 + 1] = 0;
-                                canvas[dst + x * 4 + 2] = 0;
-                                canvas[dst + x * 4 + 3] = 0;
+                                canvas[dst + x * 4] = fr;
+                                canvas[dst + x * 4 + 1] = fg;
+                                canvas[dst + x * 4 + 2] = fb;
+                                canvas[dst + x * 4 + 3] = fa;
                             }
                         }
                     }
@@ -393,8 +407,10 @@ namespace TextChat
                 }
                 else return null;
 
-                if (outCount + entry.Length > pixelCount) return null;
-                for (int i = 0; i < entry.Length; i++) outIdx[outCount++] = entry[i];
+                // Longer than the image: take what fits and stop - a corrupt tail must not kill the frame.
+                int emit = Math.Min(entry.Length, pixelCount - outCount);
+                for (int i = 0; i < emit; i++) outIdx[outCount++] = entry[i];
+                if (outCount >= pixelCount) break;
 
                 if (prev != -1 && next < MaxTable)
                 {
@@ -408,7 +424,9 @@ namespace TextChat
                 prev = code;
             }
 
-            if (outCount < pixelCount) return null; // truncated stream
+            // Truncated stream (EOF before the image was filled): fill the rest with palette index 0
+            // instead of failing the whole GIF - the frame still shows, the way browsers render a
+            // truncated LZW image. outIdx is zero-initialized, so nothing to do when it is already full.
             return outIdx;
         }
 

@@ -42,6 +42,16 @@ namespace TextChat
             LegacyKeys.Sweep(f); ControlKeys.Sweep(f); LegacyMouse.Sweep(f); ControlMouse.Sweep(f);
         }
 
+        /// <summary>
+        /// Unload (mod menu): drop all the per-generation state. The patches themselves are removed by the
+        /// plugin via Harmony.UnpatchSelf, so a reload behaves exactly like a fresh install.
+        /// </summary>
+        public static void Reset()
+        {
+            Active = false; MouseBlock = false; OwnCode = false; LegacyUiModule = false;
+            LegacyKeys.Clear(); ControlKeys.Clear(); LegacyMouse.Clear(); ControlMouse.Clear();
+        }
+
         // =====================================================================
         //  Installing the patches
         // =====================================================================

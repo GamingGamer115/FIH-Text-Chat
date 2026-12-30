@@ -78,6 +78,7 @@ namespace TextChat
         private void CmdClear()
         {
             entries.Clear();
+            entryIdx.Clear();
             scroll = targetScroll = 0f;
             AddLocal(LocalKind.Success, "Chat history cleared (only on your screen).");
         }
@@ -100,7 +101,11 @@ namespace TextChat
             }
 
             string q = rest.Trim().TrimStart('@').Trim();
-            if (string.Equals(q, selfName, StringComparison.OrdinalIgnoreCase) || q == selfId.ToString())
+            // Same name folding as PlayerResolver (underscore -> space, lowercase) so name variants
+            // cannot slip past the guard; ids compare numerically so a leading-zero SteamID64 is caught.
+            string fq = (q ?? string.Empty).Replace('_', ' ').Trim().ToLowerInvariant();
+            string fs = (selfName ?? string.Empty).Replace('_', ' ').Trim().ToLowerInvariant();
+            if (fq == fs || (ulong.TryParse(q, out ulong qid) && qid == selfId))
             {
                 AddLocal(LocalKind.Error, "You can't mute yourself.");
                 return;
@@ -181,6 +186,22 @@ namespace TextChat
                 return;
             }
             if (!CheckCooldown()) return;
+
+            if (Settings.Autocorrect.Value)
+            {
+                List<string> changes;
+                try
+                {
+                    rest = Autocorrect.Fix(rest, out changes);
+                }
+                catch (Exception e)
+                {
+                    LogOnce("Autocorrect", e);
+                    changes = null;    // the message MUST still go out - raw text, uncorrected
+                }
+                if (changes != null && changes.Count > 0)
+                    AddLocal(LocalKind.Info, "Autocorrect: " + string.Join(", ", changes.Take(12)) + (changes.Count > 12 ? ", ..." : ""));
+            }
 
             bool linkRemoved;
             // -1: room for the ActionMark prefix in SendChunk (messages no longer split, so the full box cap fits on the wire).
@@ -321,10 +342,11 @@ namespace TextChat
                 return;
             }
 
+            string cur = setting.GetValue();
+
             string note = "";
             if (setting.Name == "Timestamps" || setting.Name == "Timestamp24Hour") note = " (applies to new messages)";
             if (stream) note = StreamNote(setting);
-            string cur = setting.GetValue();
             AddLocal(LocalKind.Success, string.IsNullOrEmpty(cur) ? setting.Name + " was cleared." : setting.Name + " is now " + cur + "." + note);
         }
 

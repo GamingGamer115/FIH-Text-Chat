@@ -2,6 +2,7 @@ using System;
 using Il2CppInterop.Runtime.Attributes;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Text;
 using EHS.Steam;
 using Steamworks;
@@ -39,7 +40,7 @@ namespace TextChat
         private const int MaxPayloadBytes = 3000;
         private const int MaxEntriesPerPayload = 8;
         private const float PollInterval = 0.25f;
-        private const float SendCooldown = 0.6f;
+        private const float SendCooldown = 3f;
         private const int RecvBurst = 6;          // max messages accepted from one player...
         private const float RecvWindow = 3f;      // ...per this many seconds
 
@@ -58,7 +59,9 @@ namespace TextChat
         private float nextVersionCheck;
         private readonly Queue<string> sendQueue = new Queue<string>();
         private readonly Dictionary<ulong, long> lastSeq = new Dictionary<ulong, long>();
-        private readonly List<KeyValuePair<long, string>> ring = new List<KeyValuePair<long, string>>();
+        // FIFO by construction: oldest at the front, trim = Dequeue. (A List with RemoveAt(0)
+        // shifted the whole array on every trim.)
+        private readonly Queue<KeyValuePair<long, string>> ring = new Queue<KeyValuePair<long, string>>();
         private readonly HashSet<ulong> initialMembers = new HashSet<ulong>();
         private readonly Dictionary<ulong, string> members = new Dictionary<ulong, string>();   // other players -> name
         private readonly Dictionary<ulong, string> versions = new Dictionary<ulong, string>();  // other players -> Text Chat version
@@ -236,10 +239,33 @@ namespace TextChat
             InputGuard.MouseBlock = false;
             try { if (streams != null) streams.Stop(); } catch { }
             TtsHook.Player.Cancel();
+            DisposeEmoteGraphics();                    // release the emote textures + sprites we created
+            try { EmoteLoader.Shutdown(); } catch { }  // stop the worker writing the cache we are about to delete
             try { EmoteLoader.WipeCache(); } catch { }  // don't leave the emote disk cache behind
         }
 
+        // Release the Unity objects created for emotes: the animated emotes' textures (emoteAnims) and every
+        // sprite (emoteSprites). OnDestroy runs on the main thread, so DestroyImmediate is the right call.
+        [HideFromIl2Cpp]
+        private void DisposeEmoteGraphics()
+        {
+            foreach (var kv in emoteAnims)
+            {
+                var a = kv.Value;
+                try { if (a != null && a.Tex != null) UnityEngine.Object.DestroyImmediate(a.Tex); } catch { }
+            }
+            emoteAnims.Clear();
+            foreach (var kv in emoteSprites)
+            {
+                try { if (kv.Value != null) UnityEngine.Object.DestroyImmediate(kv.Value); } catch { }
+            }
+            emoteSprites.Clear();
+        }
+
         // The key that opened the chat can leak into the box as a character event; remove it.
+        // Only runs within 3 frames of OpenChat, and the input is not focusable yet (EnsureFocus
+        // defers its first attempt to frame 3) - so in that window the box can only hold the
+        // prefill plus leaked key chars, and the narrow exact matches below can't eat user typing.
         [HideFromIl2Cpp]
         private void RemoveLeakedOpenChar()
         {
@@ -248,9 +274,13 @@ namespace TextChat
             {
                 if (t == "//") SetInput("/", 1);
             }
-            else if (t.Length == 1 && openDisplay.Length > 0 && string.Equals(t, openDisplay, StringComparison.OrdinalIgnoreCase))
+            else if (t.Length == 1 && openDisplay.Length > 0)
             {
-                SetInput("", 0);
+                // Letters/digits leak as their own char (T -> "t"). Non-letter keys leak a symbol
+                // (Space -> " ", Comma -> ",") whose display name is multi-char, so match that way.
+                bool isLeak = string.Equals(t, openDisplay, StringComparison.OrdinalIgnoreCase)
+                    || (!char.IsLetterOrDigit(t[0]) && openDisplay.Length > 1);
+                if (isLeak) SetInput("", 0);
             }
         }
 
@@ -432,6 +462,7 @@ namespace TextChat
             recv.Clear();
             snapshotDone = false;
             entries.Clear();
+            entryIdx.Clear();
             scroll = targetScroll = 0f;
             nextPoll = 0f;
 
@@ -668,6 +699,22 @@ namespace TextChat
         [HideFromIl2Cpp]
         private void QueueMessage(string raw)
         {
+            if (Settings.Autocorrect.Value)
+            {
+                List<string> changes;
+                try
+                {
+                    raw = Autocorrect.Fix(raw, out changes);
+                }
+                catch (Exception e)
+                {
+                    LogOnce("Autocorrect", e);
+                    changes = null;    // the message MUST still go out - raw text, uncorrected
+                }
+                if (changes != null && changes.Count > 0)
+                    AddLocal(LocalKind.Info, "Autocorrect: " + string.Join(", ", changes.Take(12)) + (changes.Count > 12 ? ", ..." : ""));
+            }
+
             bool linkRemoved;
             string full = TextRules.Prepare(raw, TextRules.MaxInputChars, Settings.BlockLinks.Value, Settings.FilterProfanity.Value, out linkRemoved);
             if (full.Length == 0) return;
@@ -676,6 +723,16 @@ namespace TextChat
 
             sendQueue.Enqueue(full);
             PumpSendQueue();
+
+            // Auto-TTS: plain chat messages are also spoken (off by default, /ttsconfig AutoTTS).
+            // /me and /commands never reach this method, so they are excluded by design.
+            // Only speak when the message will actually go out this frame: with no lobby yet,
+            // the send sits in the queue (PumpSendQueue bails on currentLobby == 0), so speaking
+            // now would make you "say" a message that hasn't been delivered. The SEND cooldown is
+            // already guaranteed by CheckCooldown; the separate AUTO-TTS anti-spam cooldown
+            // (TtsAutoCooldownSecs == SendCooldown) is enforced inside QueueSpeech (ttsAutoNextAllowed),
+            // so rapid messages are dropped there.
+            if (currentLobby != 0 && Settings.TtsAuto.Value && Settings.TtsEnabled.Value) QueueSpeech(full, true);
         }
 
         [HideFromIl2Cpp]
@@ -695,10 +752,11 @@ namespace TextChat
 
             long seq = Math.Max(lastSentSeq + 1, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             lastSentSeq = seq;
-            ring.Add(new KeyValuePair<long, string>(seq, wire));
-            while (ring.Count > RingSize) ring.RemoveAt(0);
+            ring.Enqueue(new KeyValuePair<long, string>(seq, wire));
+            while (ring.Count > RingSize) ring.Dequeue();
 
             string payload;
+            int trimmed = 0;
             while (true)
             {
                 var sb = new StringBuilder(PayloadTag);
@@ -709,8 +767,10 @@ namespace TextChat
                 }
                 payload = sb.ToString();
                 if (Encoding.UTF8.GetByteCount(payload) <= MaxPayloadBytes || ring.Count <= 1) break;
-                ring.RemoveAt(0);
+                ring.Dequeue();
+                trimmed++;
             }
+            if (trimmed > 0) Dbg("send: payload over " + MaxPayloadBytes + " bytes; dropped " + trimmed + " old ring entr" + (trimmed == 1 ? "y" : "ies") + " to fit (peers see them from the next message)");
 
             Dbg("send: " + wire + "  (payload " + payload.Length + " chars)");
             SteamMatchmaking.SetLobbyMemberData(lobbySteam, KeyMsgs, payload);
@@ -873,7 +933,7 @@ namespace TextChat
             // "/command" is run locally and never sent. "//text" sends "/text".
             if (msg[0] == '/' && !msg.StartsWith("//", StringComparison.Ordinal))
             {
-                if (!CommandEngine.IsSecretCommand(typed, cmdCtx) && !CommandEngine.IsSecretCommand(msg, cmdCtx)) PushHistory(typed);   // an API key must not be kept for Up-arrow recall
+                if (!CommandEngine.IsSecretCommand(typed, cmdCtx)) PushHistory(typed);   // an API key must not be kept for Up-arrow recall
                 CloseChat();
                 try { RunCommand(msg.Trim()); }
                 catch (Exception e)
@@ -1164,8 +1224,11 @@ namespace TextChat
         [HideFromIl2Cpp]
         private Sprite MakeAnimSprite(EmoteReady r)
         {
+            Sprite created = null;     // tracked so ANY failure path (null or exception) can release what was built
+            Texture2D createdTex = null;
             try
             {
+                if (r.Frames == null || r.Frames.Length == 0) return null;
                 int n = r.Frames.Length;
                 int targetH = (int)Mathf.Ceil(EmoteH());
                 var scaled = new byte[n][];
@@ -1176,7 +1239,9 @@ namespace TextChat
                 }
                 var s = MakeRgbaSprite(scaled[0]); // builds the Texture2D + Sprite we will swap into
                 if (s == null) return null;
+                created = s;
                 var anim = new EmoteAnim { Tex = s.texture, DelaysCs = r.FrameDelaysCs };
+                createdTex = s.texture;
                 var frames = new Color32[n][];
                 for (int i = 0; i < n; i++)
                 {
@@ -1184,20 +1249,28 @@ namespace TextChat
                     if (frames[i] == null)
                     {
                         // A later frame failed to decode: drop the texture + sprite we already built so we don't leak them.
-                        try { UnityEngine.Object.DestroyImmediate(anim.Tex); } catch { }
-                        try { UnityEngine.Object.DestroyImmediate(s); } catch { }
+                        try { if (createdTex != null) UnityEngine.Object.DestroyImmediate(createdTex); } catch { }
+                        try { if (created != null) UnityEngine.Object.DestroyImmediate(created); } catch { }
                         return null;
                     }
                 }
-                if (anim.Tex == null) return null; // no texture to swap into: shouldn't happen
+                if (anim.Tex == null)
+                {
+                    try { if (created != null) UnityEngine.Object.DestroyImmediate(created); } catch { }
+                    return null; // no texture to swap into: shouldn't happen
+                }
                 anim.Frames = frames;
                 anim.Index = 0;
-                anim.NextSwap = Time.unscaledTime + r.FrameDelaysCs[0] / 100f; // first swap after frame 0's delay
+                // frame 0's delay (defensive: a missing/short delay table still plays at 10 cs instead of throwing)
+                int firstDelay = (r.FrameDelaysCs != null && r.FrameDelaysCs.Length > 0) ? r.FrameDelaysCs[0] : 10;
+                anim.NextSwap = Time.unscaledTime + firstDelay / 100f;
                 emoteAnims[r.Id] = anim;
                 return s;
             }
             catch (Exception e)
             {
+                try { if (createdTex != null) UnityEngine.Object.DestroyImmediate(createdTex); } catch { }
+                try { if (created != null) UnityEngine.Object.DestroyImmediate(created); } catch { }
                 LogOnce("EmoteAnim", e);
                 return null;
             }
@@ -1213,6 +1286,8 @@ namespace TextChat
             foreach (var kv in emoteAnims)
             {
                 var a = kv.Value;
+                if (a == null || a.Tex == null || a.Frames == null || a.Frames.Length == 0 ||
+                    a.DelaysCs == null || a.DelaysCs.Length == 0 || a.DelaysCs.Length != a.Frames.Length) continue; // malformed: skip instead of throwing every tick
                 if (now < a.NextSwap) continue;
                 int next = (a.Index + 1) % a.Frames.Length;
                 a.Tex.SetPixels32(a.Frames[next]);
@@ -1415,6 +1490,7 @@ namespace TextChat
             e.Emotes = FindEmoteOccs(rich, content, emoteNames);   // null/empty when the line has no emote names
             e.Height = BodyHeight(e);
             entries.Add(e);
+            entryIdx[e] = entries.Count - 1;
 
             // Emote images load in the background (EmoteLoader); the line grows when one arrives.
             if (e.EmoteIds != null && Settings.StreamLinkShowEmotes.Value) EmoteLoader.Request(e.EmoteIds);
@@ -1429,7 +1505,12 @@ namespace TextChat
         private void TrimHistory()
         {
             int max = Mathf.Clamp(Settings.MaxHistory.Value, 50, 1000);
-            if (entries.Count > max) entries.RemoveRange(0, entries.Count - max);
+            if (entries.Count > max)
+            {
+                int k = entries.Count - max;
+                for (int i = 0; i < k; i++) entryIdx.Remove(entries[i]);
+                entries.RemoveRange(0, k);
+            }
         }
 
         private static string NameColor(ulong steamId)

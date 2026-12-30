@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -79,6 +80,18 @@ namespace TextChat
             }
         }
 
+        // 64-bit FNV-1a over a string -> 16 hex chars: a cheap, stable key for messages that carry no id of their own.
+        private static string Fnv1a64Hex(string s)
+        {
+            ulong h = 14695981039346656037UL;
+            foreach (var ch in s)
+            {
+                h ^= (uint)ch;
+                h *= 1099511628211UL;
+            }
+            return h.ToString("x16");
+        }
+
         // liveChat/messages response
         public static List<StreamMessage> ParseApiMessages(string body, CappedIdSet seen, out string nextPageToken, out int pollingIntervalMs)
         {
@@ -99,7 +112,8 @@ namespace TextChat
                 foreach (var item in items.EnumerateArray())
                 {
                     string id = item.TryGetProperty("id", out v) ? v.GetString() : null;
-                    if (id != null && !seen.Add(id)) continue;
+                    if (id != null) { if (!seen.Add(id)) continue; }
+                    else if (!seen.Add("n:" + Fnv1a64Hex(item.GetRawText()))) continue;   // no id of its own: dedupe by content hash
 
                     JsonElement snippet;
                     if (!item.TryGetProperty("snippet", out snippet)) continue;
@@ -180,11 +194,16 @@ namespace TextChat
                 {
                     // ---- 1. find the live chat of the video ----
                     string url = baseUrl + "/videos?part=liveStreamingDetails&id=" + Uri.EscapeDataString(videoId) + "&key=" + Uri.EscapeDataString(apiKey);
-                    var res = await http.GetAsync(url, ct).ConfigureAwait(false);
-                    bool ok = res.IsSuccessStatusCode;
-                    int status = (int)res.StatusCode;
-                    string body = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
-                    res.Dispose();
+                    bool ok;
+                    int status;
+                    string body;
+                    // disposed even if ReadBodyCapped throws (1 MB cap, or a network drop mid-read)
+                    using (var res = await http.GetAsync(url, ct).ConfigureAwait(false))
+                    {
+                        ok = res.IsSuccessStatusCode;
+                        status = (int)res.StatusCode;
+                        body = await ReadBodyCapped(res.Content, MaxBodyBytes, ct).ConfigureAwait(false);
+                    }
 
                     if (!ok)
                     {
@@ -247,11 +266,16 @@ namespace TextChat
                 int pollMs = 5000;
                 try
                 {
-                    var res = await http.GetAsync(url, ct).ConfigureAwait(false);
-                    bool ok = res.IsSuccessStatusCode;
-                    int status = (int)res.StatusCode;
-                    string body = await res.Content.ReadAsStringAsync().ConfigureAwait(false);
-                    res.Dispose();
+                    bool ok;
+                    int status;
+                    string body;
+                    // disposed even if ReadBodyCapped throws (1 MB cap, or a network drop mid-read)
+                    using (var res = await http.GetAsync(url, ct).ConfigureAwait(false))
+                    {
+                        ok = res.IsSuccessStatusCode;
+                        status = (int)res.StatusCode;
+                        body = await ReadBodyCapped(res.Content, MaxBodyBytes, ct).ConfigureAwait(false);
+                    }
 
                     if (!ok)
                     {
@@ -292,6 +316,27 @@ namespace TextChat
                 await Wait(TimeSpan.FromMilliseconds(Math.Max(pollMs, 2000)), ct).ConfigureAwait(false);
             }
             return false;
+        }
+
+        private const int MaxBodyBytes = 1024 * 1024; // YouTube JSON replies are at most tens of KB; 1 MB is generous headroom
+
+        // Read an HTTP body with a hard size cap: stop and throw once more than maxBytes arrive,
+        // so an untrusted or misbehaving response cannot stream us unbounded memory.
+        private static async Task<string> ReadBodyCapped(HttpContent content, int maxBytes, CancellationToken ct)
+        {
+            using (var ms = new MemoryStream())
+            {
+                var stream = await content.ReadAsStreamAsync().ConfigureAwait(false);
+                var buf = new byte[8192];
+                int n, total = 0;
+                while ((n = await stream.ReadAsync(buf, 0, buf.Length, ct).ConfigureAwait(false)) > 0)
+                {
+                    ms.Write(buf, 0, n);
+                    total += n;
+                    if (total > maxBytes) throw new IOException();
+                }
+                return Encoding.UTF8.GetString(ms.ToArray());
+            }
         }
 
         private static string Brief(Exception e)

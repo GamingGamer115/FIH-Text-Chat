@@ -528,8 +528,13 @@ namespace TextChat
 
         private readonly Func<ISpeechEngine> factory;
         private readonly BlockingCollection<Job> jobs = new BlockingCollection<Job>();
+        // Hard backstop on the pending queue (checked in Request). The caller already refuses once
+        // TtsBusyCap speech is in flight, but that check rides on the best-effort `outstanding` counter;
+        // this guarantees the queue can't grow without bound if that counter ever diverges.
+        private const int MaxPendingJobs = 8;
         private readonly ConcurrentQueue<TtsResult> results = new ConcurrentQueue<TtsResult>();
         private readonly object startLock = new object();
+        private readonly object cancelLock = new object();   // makes (generation re-check + report) atomic against CancelAll
         private Thread worker;
         private int nextId;
         private int generation;
@@ -543,8 +548,11 @@ namespace TextChat
         private volatile int synthSinceMs;       // Environment.TickCount when that call started
         private volatile Job synthJob;           // the job the worker is synthesizing
         private int respawns;                    // how often the worker was replaced after a hang
+        private int lastRespawnMs;               // Environment.TickCount of the last respawn (rate limit)
+        private volatile int workerSeq;          // current worker generation; a stale worker exits when it sees a newer one
         private Thread watchdog;
-        private const int SynthTimeoutMs = 15000;   // a Synthesize call taking longer than this is treated as hung
+        private volatile bool stopped;   // set by Stop() on unload: no new threads, the watchdog loop exits
+        private const int SynthTimeoutMs = MaxSeconds * 1000 + 5000;   // a Synthesize call taking longer than this is treated as hung (must cover a MaxSeconds-long utterance + slack)
 
         public TtsService(Func<ISpeechEngine> factory) { this.factory = factory; }
 
@@ -559,8 +567,10 @@ namespace TextChat
         {
             lock (startLock)
             {
-                if (worker != null) return;
-                worker = new Thread(Work) { IsBackground = true, Name = "TextChat-TTS" };
+                if (stopped) return;
+                if (worker != null && worker.IsAlive) return;   // a worker that died unobserved is replaced, not treated as alive
+                workerSeq = 1;
+                worker = new Thread(() => Work(1)) { IsBackground = true, Name = "TextChat-TTS" };
                 if (OperatingSystem.IsWindows()) worker.SetApartmentState(ApartmentState.STA);
                 worker.Start();
                 if (watchdog == null)
@@ -574,11 +584,21 @@ namespace TextChat
         /// <summary>Queues a sentence. Returns its id, or -1 if speech isn't available.</summary>
         public int Request(string text, string voice, int rate, int volume)
         {
+            if (stopped) return -1;
             Start();
             if (problem != null) return -1;
+            if (jobs.Count >= MaxPendingJobs) return -1;   // queue backstop - caller treats it as "unavailable"
             int id = Interlocked.Increment(ref nextId);
             Interlocked.Increment(ref outstanding);
-            jobs.Add(new Job { Id = id, Text = text, Voice = voice, Rate = rate, Volume = volume, Generation = Volatile.Read(ref generation) });
+            try
+            {
+                jobs.Add(new Job { Id = id, Text = text, Voice = voice, Rate = rate, Volume = volume, Generation = Volatile.Read(ref generation) });
+            }
+            catch
+            {
+                Interlocked.Decrement(ref outstanding);   // Add threw (service shutting down) — don't leak the slot
+                return -1;
+            }
             return id;
         }
 
@@ -602,9 +622,12 @@ namespace TextChat
         /// <summary>Forget everything that is still waiting to be generated.</summary>
         public void CancelAll()
         {
-            Interlocked.Increment(ref generation);
-            TtsResult ignored;
-            while (results.TryDequeue(out ignored)) { }
+            lock (cancelLock)
+            {
+                Interlocked.Increment(ref generation);
+                TtsResult ignored;
+                while (results.TryDequeue(out ignored)) { }
+            }
         }
 
         public void Dispose()
@@ -612,9 +635,39 @@ namespace TextChat
             try { jobs.CompleteAdding(); } catch { }
         }
 
+        /// <summary>
+        /// Unload (mod menu): cancel the pending speech, end the worker's job queue (the worker thread then
+        /// finishes and exits on its own) and stop the watchdog loop. After this the service is dead —
+        /// <see cref="StopAndReplace"/> gives the next load a fresh one.
+        /// </summary>
+        public void Stop()
+        {
+            stopped = true;
+            synthRunning = false;
+            synthJob = null;
+            try { CancelAll(); } catch { }
+            Job leftover;
+            while (jobs.TryTake(out leftover)) { }   // a worker respawned after a hang exits immediately instead of speaking the rest
+            try { jobs.CompleteAdding(); } catch { }
+        }
+
+        /// <summary>
+        /// Unload (mod menu): stop the running service (its worker + watchdog threads — a live thread executing
+        /// our assembly pins it across the unload) and hand out a fresh one, so the next Load() starts clean.
+        /// </summary>
+        public static void StopAndReplace()
+        {
+            TtsService old = Default;
+            if (old != null)
+            {
+                try { old.Stop(); } catch { }
+            }
+            Default = new TtsService(() => new SapiEngine());
+        }
+
         // ------------------------------------------------------------------
 
-        private void Work()
+        private void Work(int seq)
         {
             ISpeechEngine engine = null;
             try
@@ -667,11 +720,17 @@ namespace TextChat
                     int maxSamples = MaxSeconds * TtsPlayer.SampleRate;
                     if (pcm.Length / 2 > maxSamples) DLog("utterance id=" + job.Id + " was longer than " + MaxSeconds + "s, so the end was cut off");
                     float[] samples = Pcm16ToFloat(pcm, maxSamples);
-                    if (job.Generation != Volatile.Read(ref generation)) continue;
-
-                    Report(job, samples.Length == 0
-                        ? new TtsResult { Id = job.Id, Error = "the speech engine produced no sound for that text" }
-                        : new TtsResult { Id = job.Id, Samples = samples });
+                    // re-check the generation under the cancel lock so a concurrent CancelAll can't drain the
+                    // results queue after our check but before our enqueue (that result would leak into the next session)
+                    bool cancelled;
+                    lock (cancelLock)
+                    {
+                        cancelled = job.Generation != Volatile.Read(ref generation);
+                        if (!cancelled)
+                            Report(job, samples.Length == 0
+                                ? new TtsResult { Id = job.Id, Error = "the speech engine produced no sound for that text" }
+                                : new TtsResult { Id = job.Id, Samples = samples });
+                    }
                 }
                 catch (Exception e)
                 {
@@ -682,6 +741,7 @@ namespace TextChat
                     // exactly once, even if the watchdog already freed the slot for a hang that later un-hung
                     if (Interlocked.CompareExchange(ref job.counted, 1, 0) == 0) Interlocked.Decrement(ref outstanding);
                 }
+                if (seq != workerSeq) return;   // replaced after a hang — exit before consuming any more jobs
             }
 
             try { if (engine != null) engine.Dispose(); } catch { }
@@ -692,7 +752,7 @@ namespace TextChat
         private bool Report(Job job, TtsResult r)
         {
             if (Interlocked.CompareExchange(ref job.reported, 1, 0) != 0) return false;
-            results.Enqueue(r);
+            try { results.Enqueue(r); } catch { }   // the service was shut down - drop the result rather than kill the caller
             return true;
         }
 
@@ -705,24 +765,40 @@ namespace TextChat
         [Il2CppInterop.Runtime.Attributes.HideFromIl2Cpp]
         private void Watchdog()
         {
-            while (true)
+            bool errLogged = false;
+            while (!stopped)
             {
-                Thread.Sleep(1000);
-                Job hung = synthJob;
-                if (hung == null || !synthRunning) continue;
-                if (Environment.TickCount - synthSinceMs < SynthTimeoutMs) continue;
+                try
+                {
+                    Thread.Sleep(1000);
+                    Job hung = synthJob;
+                    if (hung == null || !synthRunning) continue;
+                    if (Environment.TickCount - synthSinceMs < SynthTimeoutMs) continue;
 
-                if (!Report(hung, new TtsResult { Id = hung.Id, Error = "the speech engine hung on that sentence, so it was restarted; try /tts again" })) continue;   // it finished after all
-                if (Interlocked.CompareExchange(ref hung.counted, 1, 0) == 0) Interlocked.Decrement(ref outstanding);   // its finally will never run
-                DLog("speech engine hung for over " + (SynthTimeoutMs / 1000) + "s on id=" + hung.Id + " - replacing the worker with a fresh engine");
-                RespawnWorker();
+                    if (!Report(hung, new TtsResult { Id = hung.Id, Error = "the speech engine hung on that sentence, so it was restarted; try /tts again" })) continue;   // it finished after all
+                    if (Interlocked.CompareExchange(ref hung.counted, 1, 0) == 0) Interlocked.Decrement(ref outstanding);   // its finally will never run
+                    DLog("speech engine hung for over " + (SynthTimeoutMs / 1000) + "s on id=" + hung.Id + " - replacing the worker with a fresh engine");
+                    RespawnWorker();
+                }
+                catch (Exception e)
+                {
+                    if (!errLogged) { DLog("watchdog error (will keep running): " + Brief(e)); errLogged = true; }
+                }
             }
         }
 
         [Il2CppInterop.Runtime.Attributes.HideFromIl2Cpp]
         private void RespawnWorker()
         {
-            Thread t = new Thread(Work) { IsBackground = true, Name = "TextChat-TTS-" + Interlocked.Increment(ref respawns) };
+            if (stopped) return;
+            // rate limit: a persistently broken engine must not churn a fresh thread + COM engine more than
+            // once a minute. Only the watchdog calls this, so a sleep here is safe.
+            int waitMs = 30000 - (Environment.TickCount - lastRespawnMs);
+            if (waitMs > 0) Thread.Sleep(waitMs);
+            if (stopped) return;   // Stop() landed during the rate-limit sleep — don't spawn a worker for the next load
+            lastRespawnMs = Environment.TickCount;
+            int seq = Interlocked.Increment(ref workerSeq);
+            Thread t = new Thread(() => Work(seq)) { IsBackground = true, Name = "TextChat-TTS-" + Interlocked.Increment(ref respawns) };
             if (OperatingSystem.IsWindows()) t.SetApartmentState(ApartmentState.STA);
             t.Start();
         }

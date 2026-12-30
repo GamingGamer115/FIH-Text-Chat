@@ -36,6 +36,7 @@ namespace TextChat
         private static readonly ConcurrentQueue<EmoteReady> delivery = new ConcurrentQueue<EmoteReady>();
         private static readonly ConcurrentDictionary<string, byte> known = new ConcurrentDictionary<string, byte>(); // in flight, done or failed
         private static int workerRunning;
+        private static volatile bool shuttingDown;   // Shutdown() sets it on game exit: the worker finishes its in-flight fetch, then stops without delivering or writing the cache
         private static HttpClient client;
 
         // id -> candidate URLs, first one that answers wins. Template from the Twitch dev docs:
@@ -62,6 +63,39 @@ namespace TextChat
             if (b[0] == 0x89 && b[1] == 0x50 && b[2] == 0x4E && b[3] == 0x47) return true;
             if (b[0] == 'G' && b[1] == 'I' && b[2] == 'F' && b[3] == '8') return true;
             return false;
+        }
+
+        // The bytes must survive OUR decoders, not just look like an image: that is what the cache is for,
+        // and a decode failure here means re-download next run (FromDisk self-heals) instead of a broken emote.
+        [HideFromIl2Cpp]
+        private static bool CanDecode(byte[] b)
+        {
+            if (b == null || !IsImageBytes(b)) return false;
+            try
+            {
+                if (b[0] == 0x89) return PngDecoder.ToRgbaBlob(b) != null;   // PNG signature
+                return GifDecoder.ToRgbaBlob(b) != null;                    // GIF8 header
+            }
+            catch { return false; }
+        }
+
+        // Read an HTTP body with a hard size cap: stop and throw once more than maxBytes arrive,
+        // so an untrusted or misbehaving response cannot stream us unbounded memory.
+        private static byte[] ReadBodyCapped(HttpContent content, int maxBytes)
+        {
+            using (var ms = new MemoryStream())
+            {
+                var stream = content.ReadAsStreamAsync().GetAwaiter().GetResult();
+                var buf = new byte[8192];
+                int n, total = 0;
+                while ((n = stream.Read(buf, 0, buf.Length)) > 0)
+                {
+                    ms.Write(buf, 0, n);
+                    total += n;
+                    if (total > maxBytes) throw new IOException();
+                }
+                return ms.ToArray();
+            }
         }
 
         /// <summary>Ask for these emote ids. Deduplicated; a no-op for ids already loaded or already failed.</summary>
@@ -99,11 +133,11 @@ namespace TextChat
         {
             try
             {
-                while (true)
+                while (!shuttingDown)
                 {
                     string id;
                     if (!pending.TryDequeue(out id)) { Thread.Sleep(50); continue; }
-                    try { TryFetch(id); }
+                    try { if (!shuttingDown) TryFetch(id); }
                     catch (Exception ex) { Warn("emote " + id + " worker error: " + ex.GetType().Name + ": " + ex.Message); }
                 }
             }
@@ -116,12 +150,23 @@ namespace TextChat
         [HideFromIl2Cpp]
         private static void TryFetch(string id)
         {
+            if (shuttingDown) return;   // game is exiting: do not deliver, do not touch the cache (WipeCache may already have run)
             byte[] bytes = FromDisk(id);
             bool fromDisk = bytes != null;
             if (bytes == null) bytes = Download(id);
             if (bytes == null)
             {
                 Warn("emote " + id + " could not be loaded (skipped for this run)");
+                return;
+            }
+            if (shuttingDown) return;   // the game exited while we fetched: do not write the cache after a possible WipeCache
+            if (!CanDecode(bytes))
+            {
+                // Valid image header but our own decoders can't handle the bytes. Do not cache (next run would
+                // self-heal and re-download the same bytes) and do not deliver (the caller falls back to the
+                // emote's text name).
+                try { string f = CacheFile(id); if (f != null) File.Delete(f); } catch { } // a bad cached copy is gone now; next run re-downloads
+                Warn("emote " + id + " loaded but could not be decoded (not cached)");
                 return;
             }
             if (!fromDisk) ToDisk(id, bytes);  // don't rewrite the cache when the bytes already came from it
@@ -192,6 +237,11 @@ namespace TextChat
                         try { File.Delete(file); } catch { }
                         return null;
                     }
+                    if (!CanDecode(b)) // looks like an image but our decoders can't handle it (corruption, or a decoder got stricter): self-heal, re-download
+                    {
+                        try { File.Delete(file); } catch { }
+                        return null;
+                    }
                     return b;
                 }
             }
@@ -212,6 +262,32 @@ namespace TextChat
                 File.WriteAllBytes(file, bytes);
             }
             catch { }
+        }
+
+        /// <summary>Game exit: tell the worker to stop (it finishes its in-flight fetch, then exits without
+        /// delivering or writing the cache). Call this BEFORE WipeCache so the folder being deleted is not
+        /// still being written to.</summary>
+        public static void Shutdown()
+        {
+            shuttingDown = true;
+        }
+
+        /// <summary>
+        /// Unload (mod menu): stop the worker, drop the in-flight state, and re-arm the loader for the next
+        /// load. The in-flight fetch (if any) gets ~1 s to finish; best effort — if it is still going when the
+        /// latch is released again it completes into the fresh queue and the new chat instance simply gets it.
+        /// Call Shutdown() BEFORE WipeCache and this AFTER it, so nothing writes the cache while it is deleted.
+        /// </summary>
+        public static void Reset()
+        {
+            shuttingDown = true;
+            for (int i = 0; i < 20 && Volatile.Read(ref workerRunning) == 1; i++) Thread.Sleep(50);
+            string id;
+            while (pending.TryDequeue(out id)) { }
+            EmoteReady r;
+            while (delivery.TryDequeue(out r)) { }
+            known.Clear();
+            shuttingDown = false;
         }
 
         /// <summary>Delete the whole disk cache (BepInEx\plugins\TextChat\emotes). Called on game exit.
@@ -257,7 +333,7 @@ namespace TextChat
                             Warn("emote " + id + " fetch " + url + " -> HTTP " + (int)resp.StatusCode);
                             continue;
                         }
-                        byte[] b = resp.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult();
+                        byte[] b = ReadBodyCapped(resp.Content, MaxEmoteBytes);
                         if (b != null && b.Length > 0 && b.Length <= MaxEmoteBytes && IsImageBytes(b)) return b;
                         Warn("emote " + id + " fetch " + url + " returned " + (b == null ? "null" : b.Length.ToString()) + " bytes, not an image (rejected)");
                     }

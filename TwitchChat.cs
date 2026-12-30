@@ -192,10 +192,21 @@ namespace TextChat
 
                         await Send(ws, "CAP REQ :twitch.tv/tags twitch.tv/commands", ct).ConfigureAwait(false);
                         await Send(ws, "PASS SCHMOOPIIE", ct).ConfigureAwait(false);   // any value works for anonymous read-only logins
-                        await Send(ws, "NICK justinfan" + new Random().Next(10000, 99999), ct).ConfigureAwait(false);
-                        await Send(ws, "JOIN #" + channel, ct).ConfigureAwait(false);
+                        // NICK first, wait for the verdict, only then JOIN. Up to 3 nick re-rolls on a collision.
+                        bool nicked = false;
+                        for (int attempt = 0; attempt < 4 && !nicked && !ct.IsCancellationRequested; attempt++)
+                        {
+                            await Send(ws, "NICK justinfan" + new Random().Next(10000, 99999), ct).ConfigureAwait(false);
+                            var answer = await WaitNickAnswer(ws, ct).ConfigureAwait(false);
+                            if (answer.Kind == NickAnswerKind.Ok) { nicked = true; break; }
+                            if (answer.Kind == NickAnswerKind.InUse) continue;    // nickname already taken: roll a fresh one
+                            if (answer.Kind == NickAnswerKind.Refused) emit(StreamEvent.Error(StreamPlatform.Twitch, Source, "Twitch refused the anonymous connection: " + answer.Detail));
+                            else if (answer.Kind == NickAnswerKind.Timeout) emit(StreamEvent.Error(StreamPlatform.Twitch, Source, "Twitch sent no answer to NICK; assuming the connection is dead."));
+                            break;   // Closed: the server dropped us, nothing to retry on this socket
+                        }
 
-                        connected = await ReadLoop(ws, ct).ConfigureAwait(false);
+                        if (nicked) await Send(ws, "JOIN #" + channel, ct).ConfigureAwait(false);
+                        connected = nicked ? await ReadLoop(ws, ct).ConfigureAwait(false) : false;
                     }
                 }
                 catch (OperationCanceledException) { return; }
@@ -270,6 +281,83 @@ namespace TextChat
                 }
             }
             return joined;
+        }
+
+        private enum NickAnswerKind { Ok, InUse, Refused, Timeout, Closed }
+
+        private sealed class NickAnswer
+        {
+            public NickAnswerKind Kind;
+            public string Detail = "";
+        }
+
+        // Waits for the server's verdict on NICK before we JOIN: a nickname collision (ERR_NICKNAMEINUSE)
+        // otherwise lets JOIN go out while we are still unauthenticated, and the channel goes silent
+        // with no error at all (the old code just sat on "connecting...").
+        private async Task<NickAnswer> WaitNickAnswer(ClientWebSocket ws, CancellationToken ct)
+        {
+            var buffer = new byte[8192];
+            var pending = new StringBuilder();
+            using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct))
+            {
+                cts.CancelAfter(5000);
+                while (ws.State == WebSocketState.Open && !cts.IsCancellationRequested)
+                {
+                    string frame;
+                    try
+                    {
+                        frame = await ReadWholeMessage(ws, buffer, pending, cts.Token).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        if (ct.IsCancellationRequested) throw;
+                        break;   // our 5 s deadline expired: no verdict at all
+                    }
+                    if (frame == null) return new NickAnswer { Kind = NickAnswerKind.Closed };
+
+                    foreach (var line in frame.Split(new[] { "\r\n", "\n" }, StringSplitOptions.RemoveEmptyEntries))
+                    {
+                        var m = IrcParser.Parse(line);
+                        if (m == null) continue;
+                        switch (m.Command)
+                        {
+                            case "PING":
+                                await Send(ws, "PONG :" + (m.Trailing ?? "tmi.twitch.tv"), cts.Token).ConfigureAwait(false);
+                                break;
+                            case "001":
+                                return new NickAnswer { Kind = NickAnswerKind.Ok };
+                            case "ERR_NICKNAMEINUSE":
+                                return new NickAnswer { Kind = NickAnswerKind.InUse };
+                            case "NOTICE":
+                                string t = m.Trailing ?? "";
+                                if (t.IndexOf("WELCOME", StringComparison.OrdinalIgnoreCase) >= 0)
+                                    return new NickAnswer { Kind = NickAnswerKind.Ok };   // anonymous logins get this instead of 001
+                                return new NickAnswer { Kind = NickAnswerKind.Refused, Detail = t };
+                        }
+                        // CAP ack, WELCOME, PRIVMSG, etc. are not a verdict - keep waiting.
+                    }
+                }
+            }
+            return new NickAnswer { Kind = NickAnswerKind.Timeout };
+        }
+
+        // Reads one complete WebSocket message (reassembling continuation fragments). Null on a Close frame.
+        private static async Task<string> ReadWholeMessage(ClientWebSocket ws, byte[] buffer, StringBuilder pending, CancellationToken ct)
+        {
+            while (ws.State == WebSocketState.Open && !ct.IsCancellationRequested)
+            {
+                var result = await ws.ReceiveAsync(new ArraySegment<byte>(buffer), ct).ConfigureAwait(false);
+                if (result.MessageType == WebSocketMessageType.Close) return null;
+                pending.Append(Encoding.UTF8.GetString(buffer, 0, result.Count));
+                if (result.EndOfMessage)
+                {
+                    string frame = pending.ToString();
+                    pending.Clear();
+                    return frame;
+                }
+                if (pending.Length > MaxPendingChars) pending.Clear();   // same rule as ReadLoop
+            }
+            return null;
         }
 
         private static Task Send(ClientWebSocket ws, string line, CancellationToken ct)

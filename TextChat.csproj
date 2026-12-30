@@ -49,6 +49,8 @@
        DLL in plugins\TextChat\emotes (EmoteLoader). -->
   <Target Name="CopyToPlugins" AfterTargets="Build" Condition="Exists('$(GameDir)\BepInEx\plugins')">
     <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(GameDir)\BepInEx\plugins\TextChat" />
+    <!-- Autocorrect dictionary for stage 3 spellcheck (degrades silently if missing). -->
+    <Copy SourceFiles="Resources\wordlist.txt" DestinationFolder="$(GameDir)\BepInEx\plugins\TextChat" Condition="Exists('Resources\wordlist.txt')" />
     <!-- Self-heal: remove the old top-level copy so the plugin never loads twice. -->
     <Delete Files="$(GameDir)\BepInEx\plugins\TextChat.dll" />
   </Target>

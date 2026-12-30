@@ -62,41 +62,38 @@ namespace TextChat
 
             lock (gate)
             {
-                if (current == null && queue.Count > 0)
-                {
-                    current = queue.Dequeue();
-                    pos = 0;
-                    fadeStart = !speechOpen;   // fade in only at the very start of the utterance, not at every split boundary
-                    speechOpen = true;
-                }
-
                 int written = 0;
+                int heldEmitted = 0;   // how much of this frame came from the held tail - the end-of-frame check below fades it if the utterance really is over
 
                 if (held != null)
                 {
-                    // The previous part's tail, held back one frame. If nothing else is queued the utterance is
-                    // ending: fade it out so it stops without a click. If the next part has arrived, emit it at
-                    // full level - there is no silence at the boundary, so no fade (no dip per split).
-                    bool ending = current == null && queue.Count == 0;
+                    // The previous part's tail, held back one frame. Emit it at full level for now: whether this is
+                    // the utterance's end is only decided at END of frame (see below), after the drain has had a
+                    // chance to pick up queued parts - a part arriving inside this grace window keeps the
+                    // boundary dip-free.
                     int n = held.Length, take = Math.Min(n, frame.Length);
-                    for (int j = 0; j < take; j++)
-                    {
-                        float s = held[j];
-                        if (ending) s *= (n - j) / (float)n;
-                        frame[written++] = s;
-                    }
+                    for (int j = 0; j < take; j++) frame[written++] = held[j];
+                    heldEmitted = take;
                     if (take < n) { var t = new float[n - take]; Array.Copy(held, take, t, 0, t.Length); held = t; }
-                    else { held = null; if (ending) speechOpen = false; }
-                    if (written >= frame.Length) return true;
+                    else held = null;
                 }
 
-                while (written < frame.Length && current != null && pos < current.Length)
+                while (written < frame.Length)
                 {
-                    int remaining = current.Length - pos;
-                    if (remaining <= FadeSamples && queue.Count == 0)
+                    if (current == null)
                     {
-                        // Might be the utterance's tail: hold it back. A next part arriving meanwhile is emitted
-                        // un-faded next frame; otherwise it is faded out as the end of the utterance.
+                        if (queue.Count == 0) break;   // no more speech: the rest of this frame is silence
+                        current = queue.Dequeue();
+                        pos = 0;
+                        fadeStart = !speechOpen;   // fade in only at the very start of the utterance, not at every split boundary
+                        speechOpen = true;
+                    }
+
+                    int remaining = current.Length - pos;
+                    if (remaining <= FadeSamples && queue.Count == 0 && written + remaining <= frame.Length)
+                    {
+                        // Might be the utterance's tail: hold it back one frame. A next part arriving meanwhile is
+                        // emitted un-faded next frame; otherwise it is faded out as the end of the utterance.
                         held = new float[remaining];
                         Array.Copy(current, pos, held, 0, remaining);
                         current = null;
@@ -108,7 +105,16 @@ namespace TextChat
                     if (fadeStart && pos < FadeSamples) s *= pos / (float)FadeSamples;
                     frame[written++] = s;
                     pos++;
-                    if (pos >= current.Length) { current = null; pos = 0; }
+                    if (pos >= current.Length) { current = null; pos = 0; }   // loop top then pulls the next queued part instead of zero-padding
+                }
+
+                // End-of-frame decision: only now do we know no part was queued during this whole frame. If the
+                // utterance really is over, fade the held tail we just emitted so it stops without a click.
+                // speechOpen deliberately stays TRUE: a part arriving after this frame then starts at full level -
+                // a fade-in there is exactly the audible dip-per-split we are avoiding (it only resets on Cancel).
+                if (heldEmitted > 0 && held == null && current == null && queue.Count == 0)
+                {
+                    for (int j = 0; j < heldEmitted; j++) frame[j] *= (heldEmitted - j) / (float)heldEmitted;
                 }
 
                 if (written == 0) return false;
