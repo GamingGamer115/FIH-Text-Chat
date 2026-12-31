@@ -1,5 +1,36 @@
 # Changelog
 
+## v1.5.3
+
+### Fixed
+- TTS: hooks now install cleanly on all supported game builds — voice types are resolved by full name against the game assemblies first, with a guarded fallback for older builds. Also removes the HarmonyX assembly-scan warnings during TTS setup.
+
+## v1.5.2
+
+### Added
+- Autocorrect (off by default): fixes common typos, tidies sentence starts and double spaces, and checks spelling against a bundled word list. Outgoing messages only, with a line showing what changed; never touches URLs, numbers or @mentions.
+- Auto-TTS (off by default): speak every plain chat message you send, exactly like /tts. Commands and /me are never spoken.
+- Opacity settings for the chat background and input box (OpacityChat, OpacityInput); defaults keep the original look.
+- Mod-menu unload/reload: unloading tears everything down cleanly (threads, Harmony patches, emote cache, key hooks), and reloading behaves like a fresh install.
+
+### Changes
+- TTS: speaking while muted no longer drops your voice — it goes out and is counted as a "muted push" in /ttsconfig status.
+- TTS fallback cadence now matches the game's frame length, so speech plays at the right speed.
+- Install report now says "PARTIALLY installed" when the input hook is missing, so you know speech can't be injected yet.
+- Old config keys (PanelOpacity, InputOpacity, Auto) migrate to the new names on load, values kept.
+
+### Fixed
+- Emote cache: bad downloads are deleted instead of served, undecodable entries self-heal on load, and downloads are size-capped.
+- TTS: fixed a stale result leaking into the next session, an unbounded pending queue, and runaway speech-engine respawns.
+- Twitch: messages arriving before the JOIN handshake are re-queued (up to 3 retries) instead of lost.
+- YouTube: duplicate messages dropped, messages over 1 MB rejected, socket disposed safely.
+- GIF decoding: dispose leaks and LZW edge cases fixed.
+- /mute no longer lets you mute yourself.
+- Timestamps anchor correctly and emote-slot selection works in multi-slot lines.
+- /clear resets text selection.
+- O(1) lookups in the hot chat paths.
+- Stream-link queue capped at 500 entries.
+
 ## v1.5.1
 
 ### Changed
